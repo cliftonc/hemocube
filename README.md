@@ -4,15 +4,15 @@ Lets AI agents answer questions about your database without writing SQL. It's a 
 
 You describe your tables once: what can be added up, what it can be split by, and which column says who owns each row. You give your agent four tools, over MCP or directly from a Blood program, and it uses them to write cube queries: JSON that asks for those things by name. hemocube writes the SQL, runs it read-only for the tenant your program chose, and refuses anything that would count a row twice.
 
+**Early software.** Blood 0.0.22 is pre-alpha and says its TLS and cryptography aren't ready for production. hemocube is newer still, and isn't in Blood's package registry.
+
+**[Read the docs](https://hemocube.infinitesoftwarefactory.com/)** or **[try the demo](https://hemocube.infinitesoftwarefactory.com/demo/)**, which runs hemocube and Postgres in your browser.
+
 ## Where it comes from
 
 hemocube grew out of **[drizzle-cube](https://github.com/cliftonc/drizzle-cube)**, a semantic layer for TypeScript and Drizzle ORM by the same author. The query format, filter rules, discovery scoring and sample data all come from there. The SQL planner is new. If you work in TypeScript, or want dashboards and charts included, use drizzle-cube.
 
 **Is this useful to you, or do you have an idea to build on it? [Open an issue](https://github.com/cliftonc/hemocube/issues/new).** It's early, so what people ask for will shape what comes next.
-
-**Early software.** Blood 0.0.22 is pre-alpha and says its TLS and cryptography aren't ready for production. hemocube is newer still, and isn't in Blood's package registry.
-
-**[Read the docs](https://hemocube.infinitesoftwarefactory.com/)** or **[try the demo](https://hemocube.infinitesoftwarefactory.com/demo/)**, which runs hemocube and Postgres in your browser.
 
 ## Try it
 
