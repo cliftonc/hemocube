@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live demo | hemocube</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="hemocube and Postgres running in your browser, answering questions Claude was asked about a made-up company.">
+<meta name="theme-color" content="#0f0808">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="demo.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+{{mast}}
+<main id="content" class="frame demo-page" tabindex="-1">
+<header>
+<p class="label">Live demo</p>
+<h1>Ask the sample company</h1>
+<p class="lead">hemocube and Postgres are both running in this page. Claude was given hemocube’s tools beforehand and asked these questions. Pick one, and the cube queries Claude wrote run again here. Nothing you type is sent to a server.</p>
+<div id="start" class="starting" role="status"><p id="detail">Getting ready…</p><progress id="bar" max="1" aria-label="Loading"></progress><button id="again" class="button" type="button" hidden>Try again</button><noscript><p>This demo needs JavaScript and WebAssembly.</p></noscript></div>
+</header>
+
+<section aria-labelledby="questions-title" class="ask">
+<h2 id="questions-title">Pick a question</h2>
+<div class="ask-grid">
+<form id="questions" class="questions"><fieldset disabled><legend class="sr">Question</legend></fieldset></form>
+<div id="talk" class="talk" aria-live="polite" aria-busy="true"><p class="hint">The steps appear here once the database has loaded.</p></div>
+</div>
+</section>
+
+<section aria-labelledby="own-title">
+<h2 id="own-title">Change the query</h2>
+<p class="hint">This is the last query from the question above. Edit it and run it yourself, or start from one of these.</p>
+<div class="starts" id="starts"></div>
+<div class="own-grid">
+<form id="own">
+<label for="query">Query</label>
+<textarea id="query" spellcheck="false" autocapitalize="off" autocomplete="off" rows="14"></textarea>
+<div class="actions"><button class="button primary" type="submit" disabled>Run it</button></div>
+</form>
+<div id="answer" class="result" aria-live="polite"><p class="hint">The answer appears here.</p></div>
+</div>
+</section>
+
+<section aria-labelledby="find-title">
+<h2 id="find-title">Find a measure</h2>
+<p class="hint">This is what the agent sees when it looks for names. Try “pay”, “PRs” or “how happy is everyone”.</p>
+<form id="find" class="find"><label for="words" class="sr">Words to look for</label><input id="words" type="search" autocomplete="off" value="pay by country"><button class="button" type="submit" disabled>Find</button></form>
+<div id="found" class="result" aria-live="polite"></div>
+</section>
+</main>
+{{footer}}
+</body>
+</html>

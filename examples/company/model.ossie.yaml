@@ -1,0 +1,1100 @@
+version: 0.3.0.dev0
+name: company
+datasets:
+  - name: Employees
+    source: employees
+    primary_key:
+      - id
+    description: Employee data and metrics including headcount, salaries, and
+      location information
+    ai_context:
+      examples:
+        - How many employees do we have?
+        - What is the average salary?
+        - Show me employee count by department
+        - Who are the active employees?
+        - What is the salary distribution?
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Employee ID
+      - name: name
+        expression:
+          sql: name
+        datatype: String
+        dimension: {}
+        display_name: Employee Name
+      - name: email
+        expression:
+          sql: email
+        datatype: String
+        dimension: {}
+        display_name: Email Address
+      - name: departmentId
+        expression:
+          sql: department_id
+        datatype: Integer
+        dimension: {}
+        display_name: Department ID
+      - name: isActive
+        expression:
+          sql: active
+        datatype: Boolean
+        dimension: {}
+        display_name: Active Status
+      - name: createdAt
+        expression:
+          sql: created_at
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Hire Date
+      - name: city
+        expression:
+          sql: city
+        datatype: String
+        dimension: {}
+        display_name: City
+      - name: region
+        expression:
+          sql: region
+        datatype: String
+        dimension: {}
+        display_name: State/Region
+      - name: country
+        expression:
+          sql: country
+        datatype: String
+        dimension: {}
+        display_name: Country
+      - name: latitude
+        expression:
+          sql: latitude
+        datatype: Float
+        dimension: {}
+        display_name: Latitude
+      - name: longitude
+        expression:
+          sql: longitude
+        datatype: Float
+        dimension: {}
+        display_name: Longitude
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(DISTINCT id)
+        datatype: Integer
+        display_name: Total Employees
+        description: Total number of unique employees
+        ai_context:
+          synonyms:
+            - headcount
+            - employee count
+            - staff count
+            - team size
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Employees.email
+                - Employees.isActive
+                - Departments.name
+      - name: activeCount
+        expression:
+          sql: COUNT(DISTINCT id) FILTER (WHERE isActive = TRUE)
+        datatype: Integer
+        display_name: Active Employees
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Employees.email
+                - Departments.name
+      - name: totalSalary
+        expression:
+          sql: SUM(source.salary)
+        display_name: Total Salary
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Departments.name
+                - Employees.city
+              sourceColumns:
+                salary: Float
+      - name: avgSalary
+        expression:
+          sql: AVG(source.salary)
+        display_name: Average Salary
+        description: Average salary across all employees
+        ai_context:
+          synonyms:
+            - mean salary
+            - average pay
+            - avg compensation
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              format: currency
+              drillMembers:
+                - Employees.name
+                - Departments.name
+                - Employees.city
+              sourceColumns:
+                salary: Float
+      - name: stddevSalary
+        expression:
+          sql: STDDEV_POP(source.salary)
+        display_name: Salary Std Dev
+        description: Standard deviation of salaries - measures pay spread
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                salary: Float
+      - name: medianSalary
+        expression:
+          sql: MEDIAN(source.salary)
+        display_name: Median Salary
+        description: Median salary (50th percentile)
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              format: currency
+              sourceColumns:
+                salary: Float
+      - name: p95Salary
+        expression:
+          sql: PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY source.salary)
+        display_name: 95th Percentile Salary
+        description: Top 5% salary threshold
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              type: p95
+              format: currency
+              sourceColumns:
+                salary: Float
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Employee Analytics
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+          hierarchies:
+            - name: location
+              title: Geographic Location
+              levels:
+                - country
+                - region
+                - city
+  - name: Departments
+    source: departments
+    primary_key:
+      - id
+    description: Department-level metrics including budget allocation and team structure
+    ai_context:
+      examples:
+        - How many departments are there?
+        - What is the total budget?
+        - Show budget by department
+        - Which department has the highest budget?
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Department ID
+      - name: name
+        expression:
+          sql: name
+        datatype: String
+        dimension: {}
+        display_name: Department Name
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(DISTINCT id)
+        datatype: Integer
+        display_name: Department Count
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Departments.name
+      - name: totalBudget
+        expression:
+          sql: SUM(source.budget)
+        display_name: Total Budget
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Departments.name
+              sourceColumns:
+                budget: Float
+      - name: avgBudget
+        expression:
+          sql: AVG(source.budget)
+        display_name: Average Budget
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Departments.name
+              sourceColumns:
+                budget: Float
+      - name: stddevBudget
+        expression:
+          sql: STDDEV_POP(source.budget)
+        display_name: Budget Std Dev
+        description: Standard deviation of department budgets
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                budget: Float
+      - name: medianBudget
+        expression:
+          sql: MEDIAN(source.budget)
+        display_name: Median Budget
+        description: Median department budget allocation
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                budget: Float
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Department Analytics
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+  - name: Productivity
+    source: productivity
+    primary_key:
+      - id
+    description: Daily productivity metrics including lines of code, pull requests,
+      deployments, and happiness scores
+    ai_context:
+      examples:
+        - What are the total lines of code this month?
+        - Show productivity trends over time
+        - How many pull requests were submitted?
+        - What is the average happiness index?
+        - Show deployments by week
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Record ID
+      - name: date
+        expression:
+          sql: '"date"'
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Date
+      - name: createdAt
+        expression:
+          sql: created_at
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Created At
+      - name: isDayOff
+        expression:
+          sql: days_off
+        datatype: Boolean
+        dimension: {}
+        display_name: Day Off
+      - name: happinessIndex
+        expression:
+          sql: happiness_index
+        datatype: Integer
+        dimension: {}
+        display_name: Happiness Index
+      - name: happinessLevel
+        expression:
+          sql: |-
+            CASE 
+                      WHEN happiness_index >= 8 THEN 'High'
+                      WHEN happiness_index >= 6 THEN 'Medium'
+                      ELSE 'Low'
+                    END
+          nonportable_dialects:
+            - dialect: POSTGRES
+              expression: |-
+                CASE 
+                          WHEN happiness_index >= 8 THEN 'High'
+                          WHEN happiness_index >= 6 THEN 'Medium'
+                          ELSE 'Low'
+                        END
+        datatype: String
+        dimension: {}
+        display_name: Happiness Level
+      - name: departmentId
+        expression:
+          sql: department_id
+        datatype: Integer
+        dimension: {}
+        display_name: Department ID
+      - name: linesOfCode
+        expression:
+          sql: lines_of_code
+        datatype: Integer
+        dimension: {}
+        display_name: Lines of Code
+        description: Raw lines of code for this record
+      - name: pullRequests
+        expression:
+          sql: pull_requests
+        datatype: Integer
+        dimension: {}
+        display_name: Pull Requests
+        description: Raw PR count for this record
+      - name: employee_id
+        expression:
+          sql: employee_id
+        dimension: {}
+        extended_metadata:
+          hidden: true
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              role: join_key
+        datatype: Integer
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+        display_name: Total Records
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Departments.name
+      - name: recordCount
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+        display_name: Record Count
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Departments.name
+      - name: workingDaysCount
+        expression:
+          sql: COUNT(id) FILTER (WHERE isDayOff = FALSE)
+        datatype: Integer
+        display_name: Working Days
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.isDayOff
+      - name: daysOffCount
+        expression:
+          sql: COUNT(id) FILTER (WHERE isDayOff = TRUE)
+        datatype: Integer
+        display_name: Days Off
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.isDayOff
+      - name: avgLinesOfCode
+        expression:
+          sql: AVG(linesOfCode)
+        display_name: Average Lines of Code
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.linesOfCode
+                - Departments.name
+      - name: totalLinesOfCode
+        expression:
+          sql: SUM(linesOfCode)
+        display_name: Total Lines of Code
+        description: Sum of all lines of code written
+        ai_context:
+          synonyms:
+            - LOC
+            - code output
+            - lines written
+            - code volume
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.linesOfCode
+                - Departments.name
+      - name: totalPullRequests
+        expression:
+          sql: SUM(pullRequests)
+        display_name: Total Pull Requests
+        description: Total number of pull requests submitted
+        ai_context:
+          synonyms:
+            - PRs
+            - merge requests
+            - code reviews
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.pullRequests
+                - Departments.name
+      - name: avgPullRequests
+        expression:
+          sql: AVG(pullRequests)
+        display_name: Average Pull Requests
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.pullRequests
+                - Departments.name
+      - name: totalDeployments
+        expression:
+          sql: SUM(source.live_deployments)
+        display_name: Total Deployments
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                live_deployments: Integer
+      - name: avgDeployments
+        expression:
+          sql: AVG(source.live_deployments)
+        display_name: Average Deployments
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                live_deployments: Integer
+      - name: avgHappinessIndex
+        expression:
+          sql: AVG(happinessIndex)
+        display_name: Average Happiness
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Productivity.date
+                - Employees.name
+                - Productivity.happinessIndex
+                - Productivity.happinessLevel
+      - name: stddevLinesOfCode
+        expression:
+          sql: STDDEV_POP(linesOfCode)
+        display_name: Lines of Code Std Dev
+        description: Variation in daily code output
+      - name: medianLinesOfCode
+        expression:
+          sql: MEDIAN(linesOfCode)
+        display_name: Median Lines of Code
+        description: Median daily code output
+      - name: p95LinesOfCode
+        expression:
+          sql: PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY linesOfCode)
+        display_name: 95th Percentile Lines
+        description: High performer code output threshold
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              type: p95
+      - name: stddevHappinessIndex
+        expression:
+          sql: STDDEV_POP(happinessIndex)
+        display_name: Happiness Std Dev
+        description: Variation in team happiness
+      - name: medianHappinessIndex
+        expression:
+          sql: MEDIAN(happinessIndex)
+        display_name: Median Happiness
+        description: Median happiness score (more robust than average)
+      - name: medianPullRequests
+        expression:
+          sql: MEDIAN(pullRequests)
+        display_name: Median Pull Requests
+        description: Median daily pull requests
+      - name: p95PullRequests
+        expression:
+          sql: PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY pullRequests)
+        display_name: 95th Percentile PRs
+        description: High performer PR threshold
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              type: p95
+      - name: productivityScore
+        expression:
+          sql: AVG((linesOfCode + pullRequests * 50 + source.live_deployments * 100))
+        display_name: Productivity Score
+        description: Composite productivity score based on code output, reviews, and
+          deployments
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                live_deployments: Integer
+    nonportable_extensions:
+      - vendor_name: HEMOCUBE
+        data:
+          prefer:
+            Departments: Departments
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Productivity Analytics
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+          hierarchies:
+            - name: happinessHierarchy
+              title: Happiness Breakdown
+              levels:
+                - happinessLevel
+                - happinessIndex
+  - name: PREvents
+    source: pr_events
+    primary_key:
+      - id
+    description: Pull request lifecycle events including creation, review, approval,
+      and merge for funnel and flow analysis
+    ai_context:
+      examples:
+        - How many PR events occurred?
+        - Show the PR funnel from creation to merge
+        - What is the PR approval rate?
+        - How many unique PRs were created?
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Event ID
+      - name: prNumber
+        expression:
+          sql: pr_number
+        datatype: Integer
+        dimension: {}
+        display_name: PR Number
+      - name: eventType
+        expression:
+          sql: event_type
+        datatype: String
+        dimension: {}
+        display_name: Event Type
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              categories:
+                created:
+                  label: Created
+                  color: "#2563eb"
+                review_requested:
+                  label: Review requested
+                  color: "#7c3aed"
+                reviewed:
+                  label: Reviewed
+                  color: "#0369a1"
+                changes_requested:
+                  label: Changes requested
+                  color:
+                    paletteIndex: 3
+                    fallback: "#b45309"
+                approved:
+                  label: Approved
+                  color: "#15803d"
+                merged:
+                  label: Merged
+                  color: "#0f766e"
+                closed:
+                  label: Closed
+                  color: "#64748b"
+      - name: employeeId
+        expression:
+          sql: employee_id
+        datatype: Integer
+        dimension: {}
+        display_name: Employee ID
+      - name: timestamp
+        expression:
+          sql: '"timestamp"'
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Event Timestamp
+      - name: createdAt
+        expression:
+          sql: created_at
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Created At
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+        display_name: Event Count
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - PREvents.prNumber
+                - PREvents.eventType
+                - PREvents.timestamp
+                - Employees.name
+      - name: uniquePRs
+        expression:
+          sql: COUNT(DISTINCT prNumber)
+        datatype: Integer
+        display_name: Unique PRs
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - PREvents.prNumber
+                - PREvents.eventType
+                - PREvents.timestamp
+      - name: uniqueActors
+        expression:
+          sql: COUNT(DISTINCT employeeId)
+        datatype: Integer
+        display_name: Unique Actors
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - PREvents.prNumber
+                - PREvents.eventType
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: PR Events
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+          meta:
+            eventStream:
+              bindingKey: PREvents.prNumber
+              timeDimension: PREvents.timestamp
+  - name: Teams
+    source: teams
+    primary_key:
+      - id
+    description: Team structure and membership analysis
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Team ID
+      - name: name
+        expression:
+          sql: name
+        datatype: String
+        dimension: {}
+        display_name: Team Name
+      - name: description
+        expression:
+          sql: description
+        datatype: String
+        dimension: {}
+        display_name: Description
+      - name: departmentId
+        expression:
+          sql: department_id
+        datatype: Integer
+        dimension: {}
+        display_name: Department ID
+      - name: createdAt
+        expression:
+          sql: created_at
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Created At
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(DISTINCT id)
+        datatype: Integer
+        display_name: Total Teams
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Teams.name
+                - Teams.description
+                - Departments.name
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Team Analytics
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+  - name: EmployeeTeams
+    source: employee_teams
+    primary_key:
+      - id
+    description: Employee team assignments and roles
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        display_name: Membership ID
+      - name: employeeId
+        expression:
+          sql: employee_id
+        datatype: Integer
+        dimension: {}
+        display_name: Employee ID
+      - name: teamId
+        expression:
+          sql: team_id
+        datatype: Integer
+        dimension: {}
+        display_name: Team ID
+      - name: role
+        expression:
+          sql: role
+        datatype: String
+        dimension: {}
+        display_name: Team Role
+      - name: joinedAt
+        expression:
+          sql: joined_at
+        datatype: DateTime
+        dimension:
+          is_time: true
+        display_name: Joined Team
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+        display_name: Total Memberships
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Teams.name
+                - EmployeeTeams.role
+                - EmployeeTeams.joinedAt
+      - name: uniqueEmployees
+        expression:
+          sql: COUNT(DISTINCT employeeId)
+        datatype: Integer
+        display_name: Unique Employees
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Teams.name
+                - EmployeeTeams.role
+      - name: uniqueTeams
+        expression:
+          sql: COUNT(DISTINCT teamId)
+        datatype: Integer
+        display_name: Unique Teams
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Teams.name
+                - Employees.name
+                - EmployeeTeams.role
+      - name: leadCount
+        expression:
+          sql: COUNT(id) FILTER (WHERE role = 'lead')
+        datatype: Integer
+        display_name: Team Leads
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              drillMembers:
+                - Employees.name
+                - Teams.name
+                - EmployeeTeams.joinedAt
+    nonportable_extensions:
+      - vendor_name: HEMOCUBE
+        data:
+          prefer:
+            Departments: Employees
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Employee Team Membership
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+          hierarchies:
+            - name: roleHierarchy
+              title: Team Role
+              levels:
+                - role
+relationships:
+  - name: Employees_to_Departments
+    from: Employees
+    to: Departments
+    from_columns:
+      - departmentId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: Departments
+              relationship: belongsTo
+            - cube: Departments
+              name: Employees
+              relationship: hasMany
+  - name: Productivity_to_Employees
+    from: Productivity
+    to: Employees
+    from_columns:
+      - employee_id
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: Productivity
+              relationship: hasMany
+            - cube: Productivity
+              name: Employees
+              relationship: belongsTo
+  - name: PREvents_to_Employees
+    from: PREvents
+    to: Employees
+    from_columns:
+      - employeeId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: PREvents
+              relationship: hasMany
+            - cube: PREvents
+              name: Employees
+              relationship: belongsTo
+  - name: EmployeeTeams_to_Employees
+    from: EmployeeTeams
+    to: Employees
+    from_columns:
+      - employeeId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: EmployeeTeams
+              relationship: hasMany
+              preferredFor:
+                - Teams
+            - cube: EmployeeTeams
+              name: Employees
+              relationship: belongsTo
+  - name: Productivity_to_Departments
+    from: Productivity
+    to: Departments
+    from_columns:
+      - departmentId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Departments
+              name: Productivity
+              relationship: hasMany
+            - cube: Productivity
+              name: Departments
+              relationship: belongsTo
+  - name: Teams_to_Departments
+    from: Teams
+    to: Departments
+    from_columns:
+      - departmentId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Departments
+              name: Teams
+              relationship: hasMany
+            - cube: Teams
+              name: Departments
+              relationship: belongsTo
+  - name: EmployeeTeams_to_Teams
+    from: EmployeeTeams
+    to: Teams
+    from_columns:
+      - teamId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Teams
+              name: EmployeeTeams
+              relationship: hasMany
+              preferredFor:
+                - Employees
+                - Productivity
+                - PREvents
+            - cube: EmployeeTeams
+              name: Teams
+              relationship: belongsTo
+metrics:
+  - name: activePercentage
+    expression:
+      sql: (AGG(Employees.activeCount) / NULLIF(AGG(Employees.count), 0)) * 100
+    display_name: Active Employee %
+    description: Percentage of active employees
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Employees
+          format: percent
+  - name: avgSalaryPerActive
+    expression:
+      sql: AGG(Employees.totalSalary) / NULLIF(AGG(Employees.activeCount), 0)
+    display_name: Avg Salary Per Active Employee
+    description: Average salary across only active employees
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Employees
+          format: currency
+  - name: budgetPerDepartment
+    expression:
+      sql: AGG(Departments.totalBudget) / NULLIF(AGG(Departments.count), 0)
+    display_name: Budget Per Department
+    description: Average budget allocation per department
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Departments
+          format: currency
+  - name: workingDaysPercentage
+    expression:
+      sql: (AGG(Productivity.workingDaysCount) / NULLIF(AGG(Productivity.recordCount),
+        0)) * 100
+    display_name: Working Days %
+    description: Percentage of working days vs total days
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Productivity
+          format: percent
+  - name: avgCodePerWorkday
+    expression:
+      sql: AGG(Productivity.totalLinesOfCode) /
+        NULLIF(AGG(Productivity.workingDaysCount), 0)
+    display_name: Avg Lines Per Working Day
+    description: Average lines of code per working day
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Productivity
+  - name: avgPRsPerWorkday
+    expression:
+      sql: AGG(Productivity.totalPullRequests) /
+        NULLIF(AGG(Productivity.workingDaysCount), 0)
+    display_name: Avg PRs Per Working Day
+    description: Average pull requests per working day
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Productivity
+  - name: compositeProductivityScore
+    expression:
+      sql: (AGG(Productivity.totalLinesOfCode) * 0.3 +
+        AGG(Productivity.totalPullRequests) * 2 +
+        AGG(Productivity.totalDeployments) * 5) /
+        NULLIF(AGG(Productivity.workingDaysCount), 0)
+    display_name: Composite Productivity Score
+    description: "Weighted productivity score: lines (30%), PRs (2x), deployments
+      (5x) per working day"
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Productivity
+  - name: deploymentRate
+    expression:
+      sql: (AGG(Productivity.totalDeployments) /
+        NULLIF(AGG(Productivity.workingDaysCount), 0)) * 100
+    display_name: Deployment Rate
+    description: Deployments per 100 working days
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Productivity
+          format: percent

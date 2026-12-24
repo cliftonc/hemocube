@@ -1,0 +1,238 @@
+//! Checks a query against the model and finds every fault at once, before any SQL exists.
+namespace hemocube
+
+/// A member of either sort, found in the model.
+priv enum Found {
+    Dim { cube: str, dim: Dimension },
+    Mea { cube: str, mea: Measure },
+    Not,
+}
+
+priv fn look(m: Model, member: str) -> Found {
+    let .Some((cube, field)) = split_member(member) else { return Found.Not }
+    let .Some(c) = m.find(cube) else { return Found.Not }
+    if c.dimension(field) is .Some(d) { return Found.Dim { cube, dim: d.to_owned() } }
+    if c.measure(field) is .Some(x) { return Found.Mea { cube, mea: x.to_owned() } }
+    Found.Not
+}
+
+pub fn Model.dimension_of(m: Model, member: str) -> Option<Dimension> {
+    match look(m, member) { .Dim { dim, .. } => .Some(dim), _ => .None }
+}
+
+pub fn Model.measure_of(m: Model, member: str) -> Option<Measure> {
+    match look(m, member) { .Mea { mea, .. } => .Some(mea), _ => .None }
+}
+
+/// The cubes walked from `from` to reach `to`, ending with `to`. Empty when they are the same.
+pub fn Model.path(m: Model, from: str, to: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let at = from.clone()
+    while at != to {
+        // A path longer than the model is a loop of preferences.
+        if out.len() > m.cubes().len() { return .None }
+        let .Some(c) = m.find(at) else { return .None }
+        let ways = first_steps(m.cubes(), c, to)
+        if ways.is_empty() { return .None }
+        let step = ways[0].clone()
+        if ways.len() > 1 {
+            let .Some(i) = c.prefer.find_index { p => p.cube == to } else { return .None }
+            step = c.prefer[i].via.clone()
+        }
+        at = step.clone()
+        out.push(step)
+    }
+    .Some(out)
+}
+
+/// The dimension members a filter tests, and separately the measures.
+pub fn Filter.members(f: Filter, mut out: Vec<str>) {
+    match f {
+        .Test { member, .. } => if !out.contains(member) { out.push(member.clone()) }
+        .All { filters } => for x in filters { x.members(mut out) }
+        .Any { filters } => for x in filters { x.members(mut out) }
+    }
+}
+
+/// Whether a filter tests a measure, so it applies to totals and not to rows.
+pub fn on_totals(m: Model, f: Filter) -> bool {
+    let names: Vec<str> = []
+    f.members(mut names)
+    names.any { n => m.measure_of(n) is .Some { .. } }
+}
+
+/// The cube that counts rows for each measured cube, or the one cube that lists dimensions.
+pub fn Model.bases(m: Model, q: Query) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in q.measures { add_cube(mut out, x) }
+    for f in q.filters {
+        if !on_totals(m, f) { continue }
+        let names: Vec<str> = []
+        f.members(mut names)
+        for n in names { add_cube(mut out, n) }
+    }
+    if !out.is_empty() { return out }
+    // Only dimensions: start from a cube that reaches all the others.
+    let wanted = split_cubes(m, q)
+    for c in wanted { if reaches_all(m, c, wanted) { return [c.clone()] } }
+    for c in m.cubes() { if reaches_all(m, c.name, wanted) { return [c.name.clone()] } }
+    out
+}
+
+priv fn reaches_all(m: Model, from: str, wanted: Vec<str>) -> bool {
+    !wanted.any { w => m.path(from, w) is .None }
+}
+
+priv fn add_cube(mut out: Vec<str>, member: str) {
+    if split_member(member) is .Some((cube, _)) { if !out.contains(cube) { out.push(cube) } }
+}
+
+/// Every member that splits or limits rows, in the order written.
+pub fn row_members(m: Model, q: Query) -> Vec<str> {
+    let out: Vec<str> = q.dimensions.clone()
+    for t in q.time { if !out.contains(t.dimension) { out.push(t.dimension.clone()) } }
+    for f in q.filters { if !on_totals(m, f) { f.members(mut out) } }
+    out
+}
+
+priv fn split_cubes(m: Model, q: Query) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in row_members(m, q) { add_cube(mut out, x) }
+    out
+}
+
+/// Everything wrong with `q`. Empty means it will plan.
+pub fn Model.problems(m: Model, q: Query, now: std.time.Timestamp) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    if q.measures.is_empty() && q.dimensions.is_empty() && q.time.is_empty() {
+        out.push(Problem { code: "syntax_error", message: "ask for at least one measure or dimension" })
+        return out
+    }
+    let seen: Set<str> = Set.new()
+    for x in q.measures {
+        if !seen.insert(x.clone()) { out.push(Problem { code: "syntax_error", member: x.clone(), message: "$x is asked for twice" }) }
+        match look(m, x) {
+            .Mea { .. } => ()
+            .Dim { .. } => out.push(Problem { code: "measure_not_found", member: x.clone(), message: "$x is a dimension; move it to dimensions", suggestions: near(m, x, true) })
+            .Not => out.push(unknown(m, x, true))
+        }
+    }
+    for x in q.dimensions {
+        if !seen.insert(x.clone()) { out.push(Problem { code: "syntax_error", member: x.clone(), message: "$x is asked for twice" }) }
+        match look(m, x) {
+            .Dim { .. } => ()
+            .Mea { .. } => out.push(Problem { code: "dimension_not_found", member: x.clone(), message: "$x is a measure; move it to measures", suggestions: near(m, x, false) })
+            .Not => out.push(unknown(m, x, false))
+        }
+    }
+    for t in q.time {
+        let x = t.dimension
+        if t.grain.is_some() && !seen.insert(x.clone()) { out.push(Problem { code: "syntax_error", member: x.clone(), message: "$x is asked for twice; put it in timeDimensions only" }) }
+        match look(m, x) {
+            .Dim { dim, .. } => {
+                if dim.kind != Kind.Time {
+                    out.push(Problem { code: "invalid_time_dimension", member: x.clone(), message: "$x is ${kind_word(dim.kind)}, not a time", suggestions: times_of(m, x) })
+                } else if !t.range.is_empty() && span_of(t.range, now) is .None {
+                    out.push(Problem { code: "invalid_time_dimension", member: x.clone(), message: "'${std.text.join(t.range, "' to '")}' is not a date range; use YYYY-MM-DD dates in order, or $RELATIVE_DATES" })
+                } else if t.grain is .None && t.range.is_empty() {
+                    out.push(Problem { code: "invalid_time_dimension", member: x.clone(), message: "$x needs a granularity, a dateRange or both" })
+                }
+            }
+            .Mea { .. } => out.push(Problem { code: "invalid_time_dimension", member: x.clone(), message: "$x is a measure, not a time", suggestions: times_of(m, x) })
+            .Not => out.push(unknown(m, x, false))
+        }
+    }
+    for f in q.filters { filter_problems(m, f, mut out) }
+    if !out.is_empty() { return out }
+    for f in q.filters { mixed_problems(m, f, mut out) }
+    reach_problems(m, q, mut out)
+    order_problems(m, q, mut out)
+    out
+}
+
+priv fn filter_problems(m: Model, f: Filter, mut out: Vec<Problem>) {
+    match f {
+        .All { filters } => for x in filters { filter_problems(m, x, mut out) }
+        .Any { filters } => for x in filters { filter_problems(m, x, mut out) }
+        .Test { member, op, values } => {
+            let why = match look(m, member) {
+                .Dim { dim, .. } => test_fault(dim, op, values)
+                .Mea { mea, .. } => test_fault(as_dimension(mea), op, values)
+                .Not => {
+                    out.push(unknown(m, member, false))
+                    return
+                }
+            }
+            if why is .Some(message) { out.push(Problem { code: "invalid_filter", member: member.clone(), message }) }
+        }
+    }
+}
+
+/// A total seen as something to test, for filters on measures.
+pub fn as_dimension(m: Measure) -> Dimension {
+    // Earliest and latest times are already ISO text by the time a total is tested.
+    let kind = if m.agg == Agg.Ratio { Kind.Float } else if m.kind == Kind.Time { Kind.Text } else { m.kind }
+    Dimension { name: m.name.clone(), sql: "", kind }
+}
+
+priv fn mixed_problems(m: Model, f: Filter, mut out: Vec<Problem>) {
+    if !on_totals(m, f) { return }
+    let names: Vec<str> = []
+    f.members(mut names)
+    if names.any({ n => m.dimension_of(n) is .Some { .. } }) {
+        out.push(Problem { code: "invalid_filter", member: names[0].clone(), message: "one and/or group tests both rows and totals (${std.text.join(names, ", ")}); put dimensions and measures in separate filters" })
+    }
+}
+
+priv fn reach_problems(m: Model, q: Query, mut out: Vec<Problem>) {
+    let rows = row_members(m, q)
+    let bases = m.bases(q)
+    if bases.is_empty() {
+        out.push(Problem { code: "unrelated", member: rows[0].clone(), message: "no cube links ${std.text.join(split_cubes(m, q), " and ")}; ask for them separately" })
+        return
+    }
+    for base in bases {
+        for x in rows {
+            let .Some((cube, _)) = split_member(x) else { continue }
+            if m.path(base, cube) is .Some { .. } { continue }
+            out.push(unreachable(m, q, base, cube, x))
+        }
+    }
+}
+
+priv fn unreachable(m: Model, q: Query, base: str, cube: str, member: str) -> Problem {
+    let measures = [x.clone() for x in q.measures if x.starts_with("${base}.")]
+    let what = if measures.is_empty() { base.clone() } else { std.text.join(measures, ", ") }
+    let instead: Vec<str> = []
+    // A cube that sees both sides can answer without repeating rows.
+    for c in m.cubes() {
+        if c.name == base || m.path(c.name, base) is .None || m.path(c.name, cube) is .None { continue }
+        for x in c.measures { if instead.len() < 6 { instead.push("${c.name}.${x.name}") } }
+    }
+    let related = !instead.is_empty()
+    let mixed = m.bases(q).len() > 1
+    let message = if related {
+        "$what cannot be split or filtered by $member: one row of $base can match many rows of $cube, so it would be counted more than once"
+    } else {
+        "$what cannot be split or filtered by $member: nothing in the model links $base to $cube"
+    }
+    if mixed { message.push(". Ask for $base in a separate query") }
+    Problem { code: if related { "would_double_count" } else { "unrelated" }, member: member.clone(), message, suggestions: instead }
+}
+
+priv fn order_problems(m: Model, q: Query, mut out: Vec<Problem>) {
+    for s in q.order {
+        if q.measures.contains(s.member) || q.dimensions.contains(s.member) { continue }
+        if q.time.any({ t => t.dimension == s.member && t.grain.is_some() }) { continue }
+        match look(m, s.member) {
+            .Not => out.push(unknown(m, s.member, true))
+            _ => out.push(Problem { code: "syntax_error", member: s.member.clone(), message: "order uses ${s.member}, so ask for it as a measure or dimension too" })
+        }
+    }
+}
+
+priv fn times_of(m: Model, member: str) -> Vec<str> {
+    let .Some((cube, _)) = split_member(member) else { return [] }
+    let .Some(c) = m.find(cube) else { return [] }
+    ["$cube.${d.name}" for d in c.dimensions if d.kind == Kind.Time]
+}

@@ -1,0 +1,431 @@
+//! Turns a checked query into one SELECT that cannot count a row twice.
+//!
+//! Each measured cube is totalled in its own subquery, joined only towards single rows. Several
+//! are stacked with UNION ALL and grouped once more. Ratios, tests on totals and order come last.
+namespace hemocube
+
+/// Whose rows a query may read. The host supplies it; no tool argument can.
+@derive(std.Show)
+pub enum Scope {
+    /// Only rows whose tenant column equals this.
+    Tenant { id: sql.Val },
+    /// No tenant. Only cubes marked shared can be read.
+    SharedOnly,
+}
+
+/// One column of an answer.
+@derive(std.Eq, std.Show)
+pub struct Column {
+    pub member: str,
+    pub title: str,
+    pub kind: Kind,
+    pub measure: bool,
+    pub about: str = "",
+    pub unit: str = "",
+    pub grain: Option<Grain> = Option.None,
+}
+
+pub struct Plan {
+    pub query: sql.Query,
+    pub columns: Vec<Column>,
+    pub notes: Vec<str>,
+    /// Rows to return. The SQL asks for one more, to learn whether there are others.
+    pub limit: u64,
+}
+
+pub const DEFAULT_ROWS: u64 = 100
+pub const MAX_ROWS: u64 = 1000
+
+/// Something that splits the rows: its member, and its bucket if it is a time.
+priv struct Split { member: str, grain: Option<Grain> }
+
+/// One total computed in a subquery and carried up under `name`.
+priv struct Total { cube: str, mea: Measure, name: str }
+
+/// A joined table: where the path to it starts and the name it has in the SQL.
+priv struct Join { path: str, name: str }
+
+pub fn Model.plan(m: Model, q: Query, scope: Scope, d: sql.Dialect, now: std.time.Timestamp) -> Plan fails { Refused } {
+    if !supports(d) { fail Refused { problems: [Problem { code: "unsupported_database", message: "hemocube supports SQLite and Postgres so far" }] } }
+    let problems = m.problems(q, now)
+    if !problems.is_empty() { fail Refused { problems } }
+    let bases = m.bases(q)
+    check_scope(m, q, bases, scope)?
+
+    let splits: Vec<Split> = [Split { member: x.clone(), grain: .None } for x in q.dimensions]
+    for t in q.time { if t.grain is .Some(g) { splits.push(Split { member: t.dimension.clone(), grain: .Some(g) }) } }
+    let totals = totals_of(m, q)
+    let inner = if bases.len() == 1 {
+        branch(m, q, bases[0], splits, totals, scope, d, now)
+    } else {
+        stacked(m, q, bases, splits, totals, scope, d, now)
+    }
+
+    let limit = std.num.min(q.limit ?? DEFAULT_ROWS, MAX_ROWS)
+    let columns: Vec<Column> = []
+    let picks: Vec<sql.Query> = []
+    for i in 0..splits.len() {
+        let .Some(dim) = m.dimension_of(splits[i].member) else { continue }
+        columns.push(Column { member: splits[i].member.clone(), title: titled(dim.title, dim.name), kind: dim.kind, measure: false, about: dim.about.clone(), grain: splits[i].grain })
+        picks.push(sql.frag("t.d$i AS c${columns.len() - 1}"))
+    }
+    for x in q.measures {
+        let .Some(mea) = m.measure_of(x) else { continue }
+        columns.push(Column { member: x.clone(), title: titled(mea.title, mea.name), kind: as_kind(mea), measure: true, about: mea.about.clone(), unit: mea.unit.clone() })
+        let b = sql.begin(2, 32)
+        b.push_query(total_sql(x, mea, totals))
+        b.lit(" AS c${columns.len() - 1}")
+        picks.push(b.finish())
+    }
+
+    let b = sql.begin(16, 512)
+    b.lit("SELECT ")
+    b.push_query(sql.join_queries(picks, ", "))
+    b.lit(" FROM (")
+    b.push_query(inner)
+    b.lit(") AS t")
+    let having = [total_test(m, f, totals, d, now) for f in q.filters if on_totals(m, f)]
+    if !having.is_empty() {
+        b.lit(" WHERE ")
+        b.push_query(sql.and_all(having))
+    }
+    let sorts = sorting(q, splits, columns)
+    if !sorts.is_empty() { b.lit(" ORDER BY ${std.text.join(sorts, ", ")}") }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int((limit + 1).to_i64()))
+    if q.offset > 0 {
+        b.lit(" OFFSET ")
+        b.push_val(sql.Val.Int(q.offset.to_i64()))
+    }
+    Plan { query: b.finish(), columns, notes: notes_of(m, q, bases, now), limit }
+}
+
+priv fn titled(title: str, name: str) -> str { if title.is_empty() { words(name) } else { title.clone() } }
+
+priv fn as_kind(m: Measure) -> Kind {
+    if m.agg == Agg.Ratio || m.agg == Agg.Avg { Kind.Float } else if m.agg == Agg.Count || m.agg == Agg.CountDistinct { Kind.Int } else { m.kind }
+}
+
+/// Every cube the SQL will read, including those only passed through.
+pub fn Model.cubes_read(m: Model, q: Query) -> Vec<str> {
+    let out: Vec<str> = []
+    for base in m.bases(q) {
+        if !out.contains(base) { out.push(base.clone()) }
+        for x in row_members(m, q) {
+            let .Some((cube, _)) = split_member(x) else { continue }
+            for c in m.path(base, cube) ?? [] { if !out.contains(c) { out.push(c.clone()) } }
+        }
+    }
+    out
+}
+
+priv fn check_scope(m: Model, q: Query, bases: Vec<str>, scope: Scope) fails { Refused } {
+    if scope is .Tenant { id } {
+        // A null tenant would match nothing, silently. Say so instead.
+        if !(id is .Null) { return }
+    }
+    for name in m.cubes_read(q) {
+        let .Some(c) = m.find(name) else { continue }
+        if !c.shared { fail Refused { problems: [Problem { code: "no_tenant", member: name.clone(), message: "$name holds data for many tenants, and the host has not said which one this is" }] } }
+    }
+}
+
+/// The totals the subqueries must produce: each measure asked for or tested, with ratios split into their parts.
+priv fn totals_of(m: Model, q: Query) -> Vec<Total> {
+    let wanted = q.measures.clone()
+    for f in q.filters { if on_totals(m, f) { f.members(mut wanted) } }
+    let out: Vec<Total> = []
+    for x in wanted {
+        let .Some((cube, _)) = split_member(x) else { continue }
+        let .Some(mea) = m.measure_of(x) else { continue }
+        if mea.agg == Agg.Ratio {
+            for part in [mea.over.clone(), mea.under.clone()] {
+                if m.measure_of("$cube.$part") is .Some(p) { add_total(mut out, cube, p) }
+            }
+        } else { add_total(mut out, cube, mea) }
+    }
+    out
+}
+
+priv fn add_total(mut out: Vec<Total>, cube: str, mea: Measure) {
+    if out.any({ t => t.cube == cube && t.mea.name == mea.name }) { return }
+    out.push(Total { cube: cube.clone(), mea: mea.clone(), name: "m${out.len()}" })
+}
+
+priv fn total_name(cube: str, name: str, totals: Vec<Total>) -> str {
+    for t in totals { if t.cube == cube && t.mea.name == name { return "t.${t.name}" } }
+    "NULL"
+}
+
+/// A measure's value from the finished totals.
+priv fn total_sql(member: str, mea: Measure, totals: Vec<Total>) -> sql.Query {
+    let (cube, name) = split_member(member) ?? ("", "")
+    if mea.agg != Agg.Ratio { return sql.unsafe_raw(total_name(cube, name, totals)) }
+    let over = total_name(cube, mea.over, totals)
+    let under = total_name(cube, mea.under, totals)
+    let scale = if mea.scale == 1 { "" } else { " * ${mea.scale}" }
+    sql.unsafe_raw("(CAST($over AS DOUBLE PRECISION)$scale / NULLIF(CAST($under AS DOUBLE PRECISION), 0))")
+}
+
+priv fn total_test(m: Model, f: Filter, totals: Vec<Total>, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    match f {
+        .All { filters } => sql.and_all([total_test(m, x, totals, d, now) for x in filters])
+        .Any { filters } => sql.or_all([total_test(m, x, totals, d, now) for x in filters])
+        .Test { member, op, values } => {
+            let .Some(mea) = m.measure_of(member) else { return sql.frag("1 = 0") }
+            test_sql(d, as_dimension(mea), total_sql(member, mea, totals), op, values, now)
+        }
+    }
+}
+
+/// Rows in a settled order: as asked, else times first and then the largest total. Splits break ties.
+priv fn sorting(q: Query, splits: Vec<Split>, columns: Vec<Column>) -> Vec<str> {
+    let out: Vec<str> = []
+    let used: Vec<u64> = []
+    for s in q.order {
+        let .Some(i) = columns.find_index { c => c.member == s.member } else { continue }
+        if used.contains(i) { continue }
+        used.push(i)
+        out.push("c$i ${if s.down { "DESC" } else { "ASC" }} NULLS LAST")
+    }
+    if q.order.is_empty() {
+        for i in 0..splits.len() { if splits[i].grain.is_some() { used.push(i); out.push("c$i ASC NULLS LAST") } }
+        if out.is_empty() && !splits.is_empty() && columns.len() > splits.len() {
+            used.push(splits.len())
+            out.push("c${splits.len()} DESC NULLS LAST")
+        }
+    }
+    for i in 0..splits.len() { if !used.contains(i) { out.push("c$i ASC NULLS LAST") } }
+    out
+}
+
+priv fn stacked(m: Model, q: Query, bases: Vec<str>, splits: Vec<Split>, totals: Vec<Total>, scope: Scope, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    let picks: Vec<str> = ["u.d$i AS d$i" for i in 0..splits.len()]
+    for t in totals {
+        // Each total comes from one branch and is null in the others, so MAX only picks it out.
+        let zero = t.mea.agg == Agg.Count || t.mea.agg == Agg.CountDistinct
+        picks.push(if zero { "COALESCE(MAX(u.${t.name}), 0) AS ${t.name}" } else { "MAX(u.${t.name}) AS ${t.name}" })
+    }
+    let b = sql.begin(16, 512)
+    b.lit("SELECT ${std.text.join(picks, ", ")} FROM (")
+    b.push_query(sql.join_queries([branch(m, q, base, splits, totals, scope, d, now) for base in bases], " UNION ALL "))
+    b.lit(") AS u")
+    if !splits.is_empty() { b.lit(" GROUP BY ${std.text.join(["u.d$i" for i in 0..splits.len()], ", ")}") }
+    b.finish()
+}
+
+/// One cube totalled by the splits. Joins only ever lead to a single row.
+priv fn branch(m: Model, q: Query, base: str, splits: Vec<Split>, totals: Vec<Total>, scope: Scope, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    let joins: Vec<Join> = [Join { path: "", name: "b" }]
+    let from = sql.begin(4, 128)
+    let .Some(root) = m.find(base) else { return sql.frag("") }
+    from.push_ident(root.table)
+    from.lit(" AS b")
+
+    let picks: Vec<sql.Query> = []
+    for i in 0..splits.len() {
+        let .Some(dim) = m.dimension_of(splits[i].member) else { continue }
+        let col = column_of(m, base, splits[i].member, dim.sql, mut joins, mut from, scope)
+        let shown = match splits[i].grain {
+            .Some(g) => bucket(d, col, dim.clocking, g)
+            .None => if dim.kind == Kind.Time { full_time(d, col, dim.clocking) } else { col }
+        }
+        picks.push(named(shown, "d$i"))
+    }
+    for t in totals {
+        if t.cube == base { picks.push(named(aggregate(m, base, t.mea, d, now), t.name)) }
+        else { picks.push(named(missing(as_kind(t.mea)), t.name)) }
+    }
+
+    let tests: Vec<sql.Query> = []
+    if scoped(root, "b", scope) is .Some(x) { tests.push(x) }
+    for t in q.time {
+        if t.range.is_empty() { continue }
+        let .Some(dim) = m.dimension_of(t.dimension) else { continue }
+        let .Some(span) = span_of(t.range, now) else { continue }
+        let col = column_of(m, base, t.dimension, dim.sql, mut joins, mut from, scope)
+        tests.push(within(d, dim.clocking, col, span, false))
+    }
+    for f in q.filters { if !on_totals(m, f) { tests.push(row_test(m, base, f, mut joins, mut from, scope, d, now)) } }
+
+    let b = sql.begin(16, 512)
+    b.lit("SELECT ")
+    b.push_query(sql.join_queries(picks, ", "))
+    b.lit(" FROM ")
+    b.push_query(from.finish())
+    if !tests.is_empty() {
+        b.lit(" WHERE ")
+        b.push_query(sql.and_all(tests))
+    }
+    if !splits.is_empty() { b.lit(" GROUP BY ${std.text.join(["${i + 1}" for i in 0..splits.len()], ", ")}") }
+    b.finish()
+}
+
+priv fn named(q: sql.Query, name: str) -> sql.Query {
+    let b = sql.begin(4, 64)
+    b.push_query(q)
+    b.lit(" AS $name")
+    b.finish()
+}
+
+/// `name.tenant = ?`, or `.None` for a shared cube. A tenant cube without a scope matches nothing.
+priv fn scoped(c: CubeDef, name: str, scope: Scope) -> Option<sql.Query> {
+    if c.shared { return .None }
+    let b = sql.begin(2, 32)
+    match scope {
+        .Tenant { id } => {
+            b.lit("$name.")
+            b.push_ident(c.tenant)
+            b.lit(" = ")
+            b.push_val(id.clone())
+        }
+        .SharedOnly => b.lit("1 = 0")
+    }
+    .Some(b.finish())
+}
+
+/// The member's column, joining whatever leads to it. Every joined table is limited to the tenant too.
+priv fn column_of(m: Model, base: str, member: str, expr: str, mut joins: Vec<Join>, mut from: sql.QueryBuilder, scope: Scope) -> sql.Query {
+    let (cube, _) = split_member(member) ?? (base.clone(), "")
+    let at = "b"
+    let here = base.clone()
+    let trail = ""
+    for step in m.path(base, cube) ?? [] {
+        trail.push("/$step")
+        if joins.find_index({ j => j.path == trail }) is .Some(i) {
+            at = joins[i].name.clone()
+            here = step.clone()
+            continue
+        }
+        let .Some(c) = m.find(here) else { break }
+        let .Some(li) = c.links.find_index { l => l.cube == step } else { break }
+        let .Some(target) = m.find(step) else { break }
+        let name = "j${joins.len()}"
+        from.lit(" LEFT JOIN ")
+        from.push_ident(target.table)
+        from.lit(" AS $name ON $name.")
+        from.push_ident(c.links[li].to_column)
+        from.lit(" = $at.")
+        from.push_ident(c.links[li].column)
+        if scoped(target, name, scope) is .Some(x) {
+            from.lit(" AND ")
+            from.push_query(x)
+        }
+        joins.push(Join { path: trail.clone(), name: name.clone() })
+        at = name
+        here = step.clone()
+    }
+    expression(expr, at)
+}
+
+/// A model expression with its columns read from the table called `at`.
+priv fn expression(expr: str, at: str) -> sql.Query {
+    let parts = sql_parts(expr) catch { BadSql { .. } => [] }
+    let b = sql.begin(4, 64)
+    let wrap = parts.len() > 1
+    if wrap { b.lit("(") }
+    for p in parts {
+        match p {
+            .Fixed { text } => b.push_query(sql.unsafe_raw(text))
+            .Column { name } => {
+                b.lit("$at.")
+                b.push_ident(name)
+            }
+        }
+    }
+    if wrap { b.lit(")") }
+    b.finish()
+}
+
+priv fn aggregate(m: Model, base: str, mea: Measure, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    let when: Option<sql.Query> = .None
+    if !mea.only.is_empty() {
+        let .Some(c) = m.find(base) else { return sql.frag("NULL") }
+        when = .Some(sql.and_all([own_test(c, f, d, now) for f in mea.only]))
+    }
+    if mea.agg == Agg.Count && mea.sql.is_empty() && when is .None { return sql.frag("COUNT(*)") }
+    let value = if mea.sql.is_empty() { sql.frag("1") } else { expression(mea.sql, "b") }
+    if mea.kind == Kind.Time && (mea.agg == Agg.Min || mea.agg == Agg.Max) { value = full_time(d, value, mea.clocking) }
+    else if mea.agg != Agg.Count && mea.agg != Agg.CountDistinct { value = addend(value, mea.kind, mea.agg) }
+    let b = sql.begin(8, 96)
+    b.lit(match mea.agg {
+        .Count => "COUNT("
+        .CountDistinct => "COUNT(DISTINCT "
+        .Sum => "SUM("
+        .Avg => "AVG("
+        .Min => "MIN("
+        .Max => "MAX("
+        .Ratio => "("
+    })
+    if when is .Some(t) {
+        b.lit("CASE WHEN ")
+        b.push_query(t)
+        b.lit(" THEN ")
+        b.push_query(value)
+        b.lit(" END")
+    } else { b.push_query(value) }
+    b.lit(")")
+    b.finish()
+}
+
+priv fn own_test(c: CubeDef, f: Filter, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    match f {
+        .All { filters } => sql.and_all([own_test(c, x, d, now) for x in filters])
+        .Any { filters } => sql.or_all([own_test(c, x, d, now) for x in filters])
+        .Test { member, op, values } => {
+            let .Some(dim) = c.dimension(member) else { return sql.frag("1 = 0") }
+            test_sql(d, dim, expression(dim.sql, "b"), op, values, now)
+        }
+    }
+}
+
+priv fn row_test(m: Model, base: str, f: Filter, mut joins: Vec<Join>, mut from: sql.QueryBuilder, scope: Scope, d: sql.Dialect, now: std.time.Timestamp) -> sql.Query {
+    let parts: Vec<sql.Query> = []
+    match f {
+        .All { filters } => {
+            for x in filters { parts.push(row_test(m, base, x, mut joins, mut from, scope, d, now)) }
+            sql.and_all(parts)
+        }
+        .Any { filters } => {
+            for x in filters { parts.push(row_test(m, base, x, mut joins, mut from, scope, d, now)) }
+            sql.or_all(parts)
+        }
+        .Test { member, op, values } => {
+            let .Some(dim) = m.dimension_of(member) else { return sql.frag("1 = 0") }
+            let col = column_of(m, base, member, dim.sql, mut joins, mut from, scope)
+            test_sql(d, dim, col, op, values, now)
+        }
+    }
+}
+
+/// What was done, in words an agent can repeat.
+priv fn notes_of(m: Model, q: Query, bases: Vec<str>, now: std.time.Timestamp) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in q.time { if span_of(t.range, now) is .Some(s) { out.push("${t.dimension} covers ${s.say()} (UTC)") } }
+    for f in q.filters { out.push("Only where ${say(m, f, now)}") }
+    for base in bases {
+        for x in row_members(m, q) {
+            let .Some((cube, _)) = split_member(x) else { continue }
+            let steps = m.path(base, cube) ?? []
+            if steps.len() < 2 { continue }
+            let line = "$base reaches $cube through ${std.text.join(steps.slice(0, steps.len() - 1), " and ")}"
+            if !out.contains(line) { out.push(line) }
+        }
+    }
+    if bases.len() > 1 { out.push("${std.text.join(bases, " and ")} were totalled separately and matched on the shared dimensions, so nothing is counted twice") }
+    if (q.limit ?? 0) > MAX_ROWS { out.push("The limit was lowered to $MAX_ROWS rows, the most one query returns") }
+    out
+}
+
+priv fn say(m: Model, f: Filter, now: std.time.Timestamp) -> str {
+    match f {
+        .All { filters } => "(${std.text.join([say(m, x, now) for x in filters], " and ")})"
+        .Any { filters } => "(${std.text.join([say(m, x, now) for x in filters], " or ")})"
+        .Test { member, op, values } => {
+            if values.is_empty() { return "$member is ${if op == Op.Set { "set" } else { "not set" }}" }
+            let timed = m.dimension_of(member) is .Some(d) && d.kind == Kind.Time
+            if timed { if span_of(values, now) is .Some(s) { return "$member ${op.name()} ${s.say()}" } }
+            "$member ${op.name()} ${std.text.join(values, ", ")}"
+        }
+    }
+}

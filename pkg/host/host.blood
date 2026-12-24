@@ -1,0 +1,66 @@
+//! Opens the database a URL names and serves a model from it.
+namespace hemocube.host
+
+pub struct Settings {
+    /// `postgres://...`, or the path of a SQLite file.
+    pub url: str,
+    /// Whose rows to serve. Empty serves only cubes marked shared.
+    pub tenant: str = "",
+    /// Fixes the date, for tests.
+    pub today: Option<std.time.Timestamp> = Option.None,
+    /// Postgres stops a query after this long.
+    pub timeout_ms: u64 = 15000,
+}
+
+/// Checks the model against the database, then answers over stdio until input ends. Returns an exit status.
+pub fn serve(m: hemocube.Model, s: Settings) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError } {
+    if s.url.starts_with("postgres://") || s.url.starts_with("postgresql://") {
+        let config = pg.Config.from_url(s.url) catch { _ => return stop("the Postgres URL could not be read")? }
+        // The session itself refuses writes, stops slow queries and reads zoneless text as UTC.
+        config.options = "${config.options} -c default_transaction_read_only=on -c statement_timeout=${s.timeout_ms} -c TimeZone=UTC".trim()
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig { max_size: 2, ..sql.pg.PoolConfig.from_pg(config) }) catch { _ => return stop("the Postgres settings were refused")? }
+        defer pool.close()
+        return provide { sql.pg.Pooled(pool) } { provide { sql.ReadOnly } { run(m, s)? } }
+    }
+    if !std.sys.Fs.exists(s.url)? { return stop("there is no database file at ${s.url}")? }
+    try {
+        provide { sql.sqlite.Open(s.url, .{}) } {
+            provide { sql.ReadOnly } { run(m, s)? }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        _ => return stop("${s.url} could not be opened as a SQLite database")?
+    }
+}
+
+priv fn stop(why: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes("hemocube: $why\n")?
+    1
+}
+
+priv fn run(m: hemocube.Model, s: Settings) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    try { let _ = sql.scalar<i64>("SELECT 1", [])? } catch { _ => return stop("the database could not be reached")? }
+    // A tenant of digits may be a number or text; the columns decide.
+    let scope = scope_of(s.tenant, true)
+    let faults = m.faults_in(scope)
+    if !faults.is_empty() {
+        let text = scope_of(s.tenant, false)
+        let again = m.faults_in(text)
+        if again.len() < faults.len() { scope = text; faults = again }
+    }
+    if !faults.is_empty() {
+        for f in faults { std.sys.Stdio.eprintln("hemocube: $f") }
+        return stop("the model does not match the database")?
+    }
+    match s.today {
+        .Some(t) => provide { hemocube.Today(t) } { hemocube.mcp.serve(m, scope)? }
+        .None => hemocube.mcp.serve(m, scope)?
+    }
+    0
+}
+
+priv fn scope_of(tenant: str, digits: bool) -> hemocube.Scope {
+    if tenant.is_empty() { return hemocube.Scope.SharedOnly }
+    if digits { if hemocube.int_of(tenant) is .Some(n) { return hemocube.Scope.Tenant { id: sql.int(n) } } }
+    hemocube.Scope.Tenant { id: sql.text(tenant) }
+}

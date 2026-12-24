@@ -1,0 +1,65 @@
+<!-- Start | hemocube: answers for agents, in Blood | hemocube lets an AI agent answer questions about your database from measures you define. The agent never writes SQL. -->
+<div class="frame"><section class="hero"><div>
+<h1>Agents ask. <span>The numbers hold.</span></h1>
+<p>hemocube is a semantic layer for Blood. You name the numbers that matter once, and any AI agent can ask for them. Agents don’t write the SQL.</p>
+<div class="actions"><a class="button primary" href="demo/">Try the live demo</a><a class="button" href="#describe-two-tables">Read the quick start</a></div>
+</div>{{hero}}</section></div>
+<!-- content -->
+<section class="flow">
+<h2>What it does</h2>
+<p><strong>Don’t let an agent write its own SQL and run it on your database.</strong> It can read another customer’s rows, change or delete data, or tie up the server with one bad join. Even a harmless query can return a wrong number, and you can’t tell from looking.</p>
+<p>With hemocube you give your agent four tools instead, over MCP or directly in your own Blood program. The agent uses them to look up what it can ask for, then turns your question into a cube query: a short piece of JSON that names measures and ways to split them.</p>
+<p>hemocube checks that query against your model, writes the SQL, runs it read-only, and keeps it to the tenant your program chose. If a question would count something twice, it refuses and says what to ask instead.</p>
+<p>Any agent that speaks MCP can use it, including Claude Code. It works with SQLite and Postgres.</p>
+</section>
+<section class="flow">
+<h2>Why would I want this?</h2>
+<p>You want people to ask an agent about your data, and you need to trust what it tells them.</p>
+<dl class="pairs">
+<div><dt>One meaning for each number</dt><dd>If “revenue” leaves out refunds, you say so once in the model. Every agent and every chat then uses the same definition.</dd></div>
+<div><dt>Customers stay apart</dt><dd>You can put an agent inside your product. Each server answers for one customer, and no prompt can change which.</dd></div>
+<div><dt>Answers you can check</dt><dd>Each reply says what was counted, over which dates and with which filters, and includes the SQL.</dd></div>
+<div><dt>Mistakes that explain themselves</dt><dd>A misspelt name comes back with a suggestion, and a refused question with something else to try. The agent can usually carry on without you.</dd></div>
+</dl>
+<h3>Couldn’t I write my own tools?</h3>
+<p>Yes, and for a few fixed questions you should. A tool like <code>get_sales_by_country</code> is easy to write and safe to hand over. Then someone wants sales by month, or by country for new customers only, and each of those is another tool to write and test.</p>
+<p>With hemocube you describe the tables once, and the agent combines the measures, splits, filters and dates it needs. A question nobody planned for works as long as the model has the pieces.</p>
+<p>The same cube queries work without an agent. A step in a workflow can run a saved one, and an analytics dashboard can use one per chart. hemocube returns the rows, and drawing the chart is up to you.</p>
+</section>
+<section class="flow">
+<h2>Describe two tables</h2>
+<p>hemocube is written in <a href="https://github.com/anomalyco/blood">Blood</a> 0.0.22. It isn’t in Blood’s package registry yet, so start from the repository:</p>
+{{text "Terminal" sh}}
+git clone https://github.com/cliftonc/hemocube
+cd hemocube
+{{/text}}
+<p>Everything below is in <code>examples/start</code>.</p>
+<p>A cube is a struct that mirrors a table:</p>
+{{code examples/start/main.blood "examples/start/main.blood"}}
+<p>Reading down <code>Orders</code>: <code>total</code> can be added up as <code>revenue</code> or averaged as <code>averageOrder</code>, <code>customer_id</code> leads to a customer, and <code>shop_id</code> says which shop owns each row. Because the server was started for shop 1, shop 2’s orders can’t appear in any answer.</p>
+</section>
+<section class="flow">
+<h2>Build and connect it</h2>
+{{text "Terminal" sh}}
+blood build start.main -o build/start
+sqlite3 shop.sqlite < examples/start/shop.sql
+claude mcp add shop -- "$PWD/build/start"
+{{/text}}
+<p>On startup hemocube compares your cubes with the real tables. If a column is missing or holds the wrong type, it names the column and stops.</p>
+</section>
+<section class="flow">
+<h2>Ask</h2>
+<p>Now ask your agent “how much did we sell in each country since November?”. It writes this cube query and sends it:</p>
+{{text "What the agent sends to the query tool" json}}
+{
+  "measures": ["Orders.revenue", "Orders.buyers"],
+  "dimensions": ["Customers.country"],
+  "timeDimensions": [{
+    "dimension": "Orders.orderedAt",
+    "dateRange": ["2026-11-01", "2026-12-31"]
+  }]
+}
+{{/text}}
+{{code examples/start/reply.json "What comes back, shortened"}}
+<p>The full reply also explains each column and includes the SQL. Shop 2 has a 999 order in December, which is nowhere in these totals.</p>
+</section>

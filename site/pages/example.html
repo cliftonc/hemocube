@@ -1,0 +1,34 @@
+<!-- Example and limits | The example, and what hemocube can't do | The company example, how the browser demo works, and the limits of hemocube. -->
+<section class="flow">
+<p class="label">Example and limits</p><h1>A company, and the edges</h1>
+<p class="lead">The example is a made-up company of 100 people: who they are, which teams they’re on, and what they did each day for three years.</p>
+<h2>In your browser</h2>
+<p><a href="demo/">The demo</a> runs the whole thing in the page. hemocube is compiled to WebAssembly and talks to PGlite, a Postgres that also runs in the browser. The first visit downloads about 7 MB. Nothing you type is sent to a server.</p>
+<p>There is no language model in the page. The questions were put to Claude beforehand, and the page replays the calls it made. Each one runs again on your machine, and you can change it.</p>
+</section>
+<section class="flow">
+<h2>On your computer</h2>
+{{text "Terminal" sh}}
+sh scripts/load-example.sh sqlite build/company.sqlite
+blood build company.server.main -o build/company
+claude mcp add company --env COMPANY_DB="$PWD/build/company.sqlite" \
+  --env COMPANY_TENANT=1 --env COMPANY_NOW=2026-12-24T12:00:00Z -- "$PWD/build/company"
+{{/text}}
+<p>The data stops on 24 December 2026, so <code>COMPANY_NOW</code> holds the date there. Without it, “last month” will be empty before long.</p>
+</section>
+<section class="flow">
+<h2>What hemocube can’t do</h2>
+<p>hemocube is new, and so is Blood. Blood calls itself pre-alpha and says its TLS and cryptography aren’t ready for production, so neither is this.</p>
+<dl class="pairs">
+<div><dt>Statistics</dt><dd>Count, distinct count, sum, average, lowest, highest and ratios. No medians, percentiles or running totals.</dd></div>
+<div><dt>Joins</dt><dd>From many rows to one. Two links between the same pair of cubes, or from a cube to itself, aren’t supported.</dd></div>
+<div><dt>Comparisons</dt><dd>No “versus last month” in one query. The agent asks twice.</dd></div>
+<div><dt>Time zones</dt><dd>UTC only.</dd></div>
+<div><dt>Exact decimals</dt><dd>Kept as text on Postgres. SQLite has no exact decimal type, so there they are ordinary numbers.</dd></div>
+<div><dt>Upper and lower case</dt><dd>On SQLite, <code>contains</code> ignores case for the letters A to Z only.</dd></div>
+<div><dt>Speed</dt><dd>No cache. Each question is a fresh query, stopped after 15 seconds on Postgres. SQLite has no time limit.</dd></div>
+<div><dt>SQLite files</dt><dd>Blood’s adapter switches a file to write-ahead logging when it opens it. Your data stays as it was, but the file’s header changes and two files appear beside it. Serve a copy if that matters.</dd></div>
+<div><dt>Permissions</dt><dd>One server serves one tenant. There are no rules for single users or columns, so leave out anything an agent shouldn’t see.</dd></div>
+<div><dt>Connection</dt><dd>MCP over standard input and output. No HTTP.</dd></div>
+</dl>
+</section>

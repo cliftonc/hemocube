@@ -1,0 +1,5 @@
+Package {
+    name: "company"
+    caps: [.Clock]
+    deps: [Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }]
+}

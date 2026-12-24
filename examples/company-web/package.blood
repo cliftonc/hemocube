@@ -1,0 +1,15 @@
+Package {
+    name: "company.web"
+    entry: "company.web.main"
+    caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "company", source: .Workspace, caps: [.Clock] }
+        Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }
+        Dep { name: "hemocube.mcp", source: .Workspace, caps: [.Clock, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["page_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

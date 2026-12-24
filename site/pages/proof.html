@@ -1,0 +1,48 @@
+<!-- Proof | How hemocube is tested | Random questions against a plain calculation, planted bugs, drizzle-cube comparison and a check with a real agent. -->
+<section class="flow">
+<p class="label">Proof</p><h1>What we checked, and how</h1>
+<p class="lead">Nothing here is formally proven. These are tests, run on SQLite and Postgres, and they can miss a case we didn’t think of.</p>
+<h2>Random questions</h2>
+<p>A test makes up a small shop with gaps in it: missing values, customers who don’t exist, links to another tenant’s rows, names containing <code>%</code> and quotes. Then it makes up a question. hemocube answers from the database. A second program, which contains no SQL and shares none of the planning code, works out the answer one row at a time.</p>
+<p>The two have to agree on every row, on the order, on whether more rows matched, and on which questions to refuse. A full run is 2,000 questions on SQLite and 600 on Postgres. If they disagree, Blood shrinks the case to a small one and prints a token that replays it.</p>
+</section>
+<section class="flow">
+<h2>Planted bugs</h2>
+<p>A test that can’t fail proves nothing, so we break hemocube on purpose. <code>scripts/mutants.py</code> makes 12 copies with one mistake in each, and the random questions have to notice. They catch all 12:</p>
+<ul>
+<li>The tenant condition missing from the counted table, or from the joined ones</li>
+<li>Splits that repeat rows allowed through</li>
+<li>The row limit or the preferred path ignored</li>
+<li>A date range that includes the next midnight, or weeks that start on Sunday</li>
+<li>Empty counts left blank, or missing values sorted first</li>
+<li><code>%</code> in a value treated as a wildcard</li>
+<li>Conditions on measures or on totals dropped</li>
+</ul>
+</section>
+<section class="flow">
+<h2>The same questions to drizzle-cube</h2>
+<p>We loaded the sample data from drizzle-cube’s development site, about 158,000 rows, and asked both libraries 30 questions for each of two tenants. Of the 60 answers, 51 are the same. The other nine:</p>
+<table><thead><tr><th scope="col">Answers</th><th scope="col">Difference</th></tr></thead><tbody>
+<tr><td>7</td><td>drizzle-cube lists groups that have nothing in them. hemocube leaves them out.</td></tr>
+<tr><td>1</td><td>Two teams have no department. drizzle-cube drops them and counts 15 teams, and hemocube counts all 17.</td></tr>
+<tr><td>1</td><td>A sum over no rows is 0 in drizzle-cube and empty in hemocube.</td></tr>
+</tbody></table>
+<p>Those exact rows are written down in <code>known.json</code>, and any other difference fails the test. The comparison runs four times, for structs and the model file on both databases. The browser version is held to the same answers for tenant 1.</p>
+</section>
+<section class="flow">
+<h2>A real agent</h2>
+<p>On 24 December 2026 we gave Claude Code (Sonnet 5.6) hemocube’s four tools and nothing else, and asked it 16 questions in plain English. We worked out the right answers separately, in SQL.</p>
+<p>All 16 were right. Four were chosen to go wrong:</p>
+<dl class="pairs">
+<div><dt>Double counting</dt><dd>“How many different people are on at least one team?” It said 100. Adding up the teams gives 120.</dd></div>
+<div><dt>A refused split</dt><dd>“What is the total salary of the people on the Frontend team?” It found another route to 1,761,000.</dd></div>
+<div><dt>No such data</dt><dd>“What was our revenue last year?” It said the data doesn’t cover revenue.</dd></div>
+<div><dt>Something missing</dt><dd>“Which teams have no members?” It compared two lists and found Security.</dd></div>
+</dl>
+<p>That was one run with one model, so read it as a good sign and no more. Eight of the questions, with the calls it made, are in the <a href="demo/">demo</a>.</p>
+</section>
+<section class="flow">
+<h2>Run it yourself</h2>
+<p><code>scripts/verify.sh</code> does everything above except the agent, in about two minutes. It starts its own temporary Postgres and removes it afterwards. The samples on this site are checked in the same run.</p>
+{{code site/samples/verify.txt "scripts/verify.sh on 24 December 2026, tidied"}}
+</section>

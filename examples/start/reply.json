@@ -1,0 +1,22 @@
+{
+  "rows": [
+    {
+      "Customers.country": "USA",
+      "Orders.revenue": 90,
+      "Orders.buyers": 1
+    },
+    {
+      "Customers.country": "UK",
+      "Orders.revenue": 65,
+      "Orders.buyers": 1
+    },
+    {
+      "Customers.country": "Finland",
+      "Orders.revenue": 15,
+      "Orders.buyers": 1
+    }
+  ],
+  "notes": [
+    "Orders.orderedAt covers 2026-11-01 to 2026-12-31 (UTC)"
+  ]
+}

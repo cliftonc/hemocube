@@ -1,0 +1,302 @@
+//! The question an agent sends: Cube-style JSON.
+namespace hemocube
+
+@derive(std.Eq, std.Show)
+pub struct TimeDim {
+    pub dimension: str,
+    pub grain: Option<Grain> = Option.None,
+    /// Empty, one phrase or date, or a first and last date.
+    pub range: Vec<str> = [],
+}
+
+@derive(std.Eq, std.Show)
+pub struct Sort {
+    pub member: str,
+    pub down: bool = false,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Query {
+    pub measures: Vec<str> = [],
+    pub dimensions: Vec<str> = [],
+    pub time: Vec<TimeDim> = [],
+    pub filters: Vec<Filter> = [],
+    pub order: Vec<Sort> = [],
+    pub limit: Option<u64> = Option.None,
+    pub offset: u64 = 0,
+}
+
+/// One thing wrong with a query, and what would fix it.
+@derive(std.Eq, std.Show)
+pub struct Problem {
+    /// cube_not_found, measure_not_found, dimension_not_found, invalid_filter,
+    /// invalid_time_dimension, would_double_count, unrelated, no_tenant or syntax_error.
+    pub code: str,
+    pub member: str = "",
+    pub message: str,
+    pub suggestions: Vec<str> = [],
+    /// The member to use instead, when one is clearly meant.
+    pub fix: str = "",
+}
+
+pub struct Refused { pub problems: Vec<Problem> }
+
+pub const OPERATORS: str = "equals, notEquals, contains, notContains, startsWith, endsWith, gt, gte, lt, lte, between, notBetween, set, notSet, inDateRange, notInDateRange, beforeDate, afterDate"
+
+const MAX_NESTING: u64 = 16
+
+pub fn Op.parse(s: str) -> Option<Op> {
+    match s {
+        "equals" => .Some(Op.Equals)
+        "in" => .Some(Op.Equals)
+        "notEquals" => .Some(Op.NotEquals)
+        "notIn" => .Some(Op.NotEquals)
+        "contains" => .Some(Op.Contains)
+        "notContains" => .Some(Op.NotContains)
+        "startsWith" => .Some(Op.StartsWith)
+        "endsWith" => .Some(Op.EndsWith)
+        "gt" => .Some(Op.Gt)
+        "gte" => .Some(Op.Gte)
+        "lt" => .Some(Op.Lt)
+        "lte" => .Some(Op.Lte)
+        "between" => .Some(Op.Between)
+        "notBetween" => .Some(Op.NotBetween)
+        "set" => .Some(Op.Set)
+        "notSet" => .Some(Op.NotSet)
+        "inDateRange" => .Some(Op.InDateRange)
+        "notInDateRange" => .Some(Op.NotInDateRange)
+        "beforeDate" => .Some(Op.BeforeDate)
+        "afterDate" => .Some(Op.AfterDate)
+        _ => .None
+    }
+}
+
+pub fn Op.name(o: Op) -> str {
+    match o {
+        .Equals => "equals"
+        .NotEquals => "notEquals"
+        .Contains => "contains"
+        .NotContains => "notContains"
+        .StartsWith => "startsWith"
+        .EndsWith => "endsWith"
+        .Gt => "gt"
+        .Gte => "gte"
+        .Lt => "lt"
+        .Lte => "lte"
+        .Between => "between"
+        .NotBetween => "notBetween"
+        .Set => "set"
+        .NotSet => "notSet"
+        .InDateRange => "inDateRange"
+        .NotInDateRange => "notInDateRange"
+        .BeforeDate => "beforeDate"
+        .AfterDate => "afterDate"
+    }
+}
+
+struct Syntax { why: str }
+
+/// Reads a query, naming the part that is wrong. Unknown keys are refused, so a typo is never ignored.
+pub fn Query.from_json(v: std.json.Value) -> Query fails { Refused } {
+    try { read_query(v)? } catch {
+        Syntax { why } => fail Refused { problems: [Problem { code: "syntax_error", message: why }] }
+    }
+}
+
+priv fn read_query(v: std.json.Value) -> Query fails { Syntax } {
+    let .Object { keys, values } = v else { fail Syntax { why: "a query is a JSON object" } }
+    let q = Query {}
+    for i in 0..keys.len() {
+        let x = values[i]
+        match keys[i] {
+            "measures" => q.measures = strings(x, "measures")?
+            "dimensions" => q.dimensions = strings(x, "dimensions")?
+            "timeDimensions" => for t in items(x, "timeDimensions")? { q.time.push(read_time(t)?) }
+            "filters" => for f in items(x, "filters")? { q.filters.push(read_filter(f, 0)?) }
+            "order" => q.order = read_order(x)?
+            "limit" => if !x.is_null() { q.limit = .Some(whole(x, "limit")?) }
+            "offset" => if !x.is_null() { q.offset = whole(x, "offset")? }
+            other => fail Syntax { why: "a query has no '$other'; it takes measures, dimensions, timeDimensions, filters, order, limit and offset" }
+        }
+    }
+    q
+}
+
+priv fn whole(v: std.json.Value, what: str) -> u64 fails { Syntax } {
+    match v.as_u64() {
+        .Some(n) => if n <= 1000000000 { n } else { fail Syntax { why: "$what is too large" } }
+        .None => fail Syntax { why: "$what must be a whole number, zero or more" }
+    }
+}
+
+priv fn items(v: std.json.Value, what: str) -> Vec<std.json.Value> fails { Syntax } {
+    if v.is_null() { return [] }
+    let .List { items } = v else { fail Syntax { why: "$what must be a list" } }
+    [items[i].clone() for i in 0..items.len()]
+}
+
+priv fn strings(v: std.json.Value, what: str) -> Vec<str> fails { Syntax } {
+    let out: Vec<str> = []
+    for x in items(v, what)? {
+        let .Str { value } = x else { fail Syntax { why: "$what must be a list of names such as \"Cube.field\"" } }
+        out.push(value.clone())
+    }
+    out
+}
+
+priv fn read_time(v: std.json.Value) -> TimeDim fails { Syntax } {
+    let .Object { keys, values } = v else { fail Syntax { why: "each of timeDimensions is an object with dimension, granularity and dateRange" } }
+    let t = TimeDim { dimension: "" }
+    for i in 0..keys.len() {
+        let x = values[i]
+        if x.is_null() { continue }
+        match keys[i] {
+            "dimension" => t.dimension = x.as_str() ?? ""
+            "granularity" => {
+                let g = Grain.parse(x.as_str() ?? "")
+                if g is .None { fail Syntax { why: "granularity is day, week, month, quarter or year" } }
+                t.grain = g
+            }
+            "dateRange" => {
+                t.range = if x is .Str { value } { [value.clone()] } else { strings(x, "dateRange")? }
+                if t.range.is_empty() || t.range.len() > 2 { fail Syntax { why: "dateRange is a phrase such as \"last month\", or a list of a first and last date" } }
+            }
+            other => fail Syntax { why: "a time dimension has no '$other'; it takes dimension, granularity and dateRange" }
+        }
+    }
+    if t.dimension.is_empty() { fail Syntax { why: "each of timeDimensions needs a dimension" } }
+    t
+}
+
+priv fn read_filter(v: std.json.Value, depth: u64) -> Filter fails { Syntax } {
+    if depth > MAX_NESTING { fail Syntax { why: "filters are nested too deeply" } }
+    let .Object { keys, values } = v else { fail Syntax { why: "each filter is an object with member, operator and values" } }
+    if keys.len() == 1 && (keys[0] == "and" || keys[0] == "or") {
+        let filters: Vec<Filter> = []
+        for x in items(values[0], keys[0])? { filters.push(read_filter(x, depth + 1)?) }
+        if filters.is_empty() { fail Syntax { why: "'${keys[0]}' needs at least one filter" } }
+        return if keys[0] == "and" { Filter.All { filters } } else { Filter.Any { filters } }
+    }
+    let member = ""
+    let op: Option<Op> = .None
+    let list: Vec<str> = []
+    for i in 0..keys.len() {
+        let x = values[i]
+        match keys[i] {
+            "member" => member = x.as_str() ?? ""
+            "operator" => {
+                let name = x.as_str() ?? ""
+                op = Op.parse(name)
+                if op is .None { fail Syntax { why: "'$name' is not an operator; use one of $OPERATORS" } }
+            }
+            "values" => {
+                if x is .List { items } { for j in 0..items.len() { list.push(scalar(items[j])?) } }
+                else if !x.is_null() { list.push(scalar(x)?) }
+            }
+            other => fail Syntax { why: "a filter has no '$other'; it takes member, operator and values, or a single 'and' or 'or'" }
+        }
+    }
+    if member.is_empty() { fail Syntax { why: "a filter needs a member" } }
+    let .Some(o) = op else { fail Syntax { why: "the filter on $member needs an operator" } }
+    Filter.Test { member, op: o, values: list }
+}
+
+priv fn scalar(v: std.json.Value) -> str fails { Syntax } {
+    match v {
+        .Str { value } => value.clone()
+        .Number { .. } => v.encode()
+        .Bool { value } => if value { "true" } else { "false" }
+        .Null => fail Syntax { why: "a filter value cannot be null; use the set or notSet operator" }
+        _ => fail Syntax { why: "filter values are text, numbers or booleans" }
+    }
+}
+
+priv fn read_order(v: std.json.Value) -> Vec<Sort> fails { Syntax } {
+    let out: Vec<Sort> = []
+    match v {
+        .Null => ()
+        .Object { keys, values } => for i in 0..keys.len() {
+            out.push(Sort { member: keys[i].clone(), down: downward(values[i])? })
+        }
+        .List { items } => for i in 0..items.len() {
+            let .List { items: pair } = items[i] else { fail Syntax { why: "order is an object such as {\"Cube.field\": \"desc\"}" } }
+            if pair.len() != 2 { fail Syntax { why: "each order pair is a member and a direction" } }
+            out.push(Sort { member: pair[0].as_str() ?? "", down: downward(pair[1])? })
+        }
+        _ => fail Syntax { why: "order is an object such as {\"Cube.field\": \"desc\"}" }
+    }
+    out
+}
+
+priv fn downward(v: std.json.Value) -> bool fails { Syntax } {
+    match v.as_str() ?? "" {
+        "asc" => false
+        "desc" => true
+        _ => fail Syntax { why: "an order direction is \"asc\" or \"desc\"" }
+    }
+}
+
+/// Writes `q` back as the JSON an agent would send.
+pub fn Query.write(q: Query, mut w: std.json.Writer) {
+    w.begin_object()
+    if !q.measures.is_empty() { w.field("measures", q.measures) }
+    if !q.dimensions.is_empty() { w.field("dimensions", q.dimensions) }
+    if !q.time.is_empty() {
+        w.key("timeDimensions")
+        w.begin_array()
+        for t in q.time {
+            w.begin_object()
+            w.field_str("dimension", t.dimension)
+            if t.grain is .Some(g) { w.field_str("granularity", g.name()) }
+            if t.range.len() == 1 { w.field_str("dateRange", t.range[0]) }
+            if t.range.len() == 2 { w.field("dateRange", t.range) }
+            w.end_object()
+        }
+        w.end_array()
+    }
+    if !q.filters.is_empty() {
+        w.key("filters")
+        w.begin_array()
+        for f in q.filters { f.write(mut w) }
+        w.end_array()
+    }
+    if !q.order.is_empty() {
+        w.key("order")
+        w.begin_object()
+        for s in q.order { w.field_str(s.member, if s.down { "desc" } else { "asc" }) }
+        w.end_object()
+    }
+    if q.limit is .Some(n) { w.field_u64("limit", n) }
+    if q.offset > 0 { w.field_u64("offset", q.offset) }
+    w.end_object()
+}
+
+pub fn Filter.write(f: Filter, mut w: std.json.Writer) {
+    w.begin_object()
+    match f {
+        .Test { member, op, values } => {
+            w.field_str("member", member)
+            w.field_str("operator", op.name())
+            if !values.is_empty() { w.field("values", values) }
+        }
+        .All { filters } => {
+            w.key("and")
+            w.begin_array()
+            for x in filters { x.write(mut w) }
+            w.end_array()
+        }
+        .Any { filters } => {
+            w.key("or")
+            w.begin_array()
+            for x in filters { x.write(mut w) }
+            w.end_array()
+        }
+    }
+    w.end_object()
+}
+
+pub fn Query.to_json(q: Query) -> str {
+    let w = std.json.Writer.new()
+    q.write(mut w)
+    w.finish()
+}

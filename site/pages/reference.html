@@ -1,0 +1,52 @@
+<!-- Reference | hemocube reference | The four tools, the query format, filters, dates, attributes and settings. -->
+<section class="flow">
+<p class="label">Reference</p><h1>Tools, queries and settings</h1>
+<h2>The four tools</h2>
+<dl class="api">
+<div><dt>discover <i>question, limit</i></dt><dd>Cubes that fit the words, best first, with their matching measures and dimensions. Leave <code>question</code> out to list every cube. <code>limit</code> is 1 to 20, and 5 if left out.</dd></div>
+<div><dt>describe <i>cube</i></dt><dd>Every measure and dimension of one cube, and the cubes that can split it.</dd></div>
+<div><dt>validate <i>a query</i></dt><dd>Lists what is wrong, with suggestions and a corrected query when the intent is clear. Runs nothing.</dd></div>
+<div><dt>query <i>a query</i></dt><dd>Rows, whether more matched, what each column means, notes on dates and conditions, and the SQL.</dd></div>
+</dl>
+</section>
+<section class="flow">
+<h2>A query</h2>
+<dl class="api">
+<div><dt>measures</dt><dd>Numbers to compute, as <code>Cube.name</code>.</dd></div>
+<div><dt>dimensions</dt><dd>What to split by.</dd></div>
+<div><dt>timeDimensions</dt><dd>A <code>dimension</code>, with a <code>granularity</code> of day, week, month, quarter or year to split by it, a <code>dateRange</code> to limit it, or both.</dd></div>
+<div><dt>filters</dt><dd>A list where all must hold. Each is a <code>member</code>, an <code>operator</code> and <code>values</code>, or a nested <code>{"and": […]}</code> or <code>{"or": […]}</code>. A filter on a measure applies to the totals.</dd></div>
+<div><dt>order</dt><dd>Such as <code>{"Employees.count": "desc"}</code>. Left out, rows go by date when split by one, and otherwise from the largest total down.</dd></div>
+<div><dt>limit, offset</dt><dd>100 rows if left out, 1,000 at most.</dd></div>
+</dl>
+<p>Anything else in a query is refused, so a misspelt key can’t be ignored by accident.</p>
+</section>
+<section class="flow">
+<h2>Filters</h2>
+<dl class="pairs">
+<div><dt>Text</dt><dd><code>equals</code> <code>notEquals</code> <code>contains</code> <code>notContains</code> <code>startsWith</code> <code>endsWith</code>. The first two are exact. The rest ignore case, and <code>%</code> and <code>_</code> mean themselves.</dd></div>
+<div><dt>Numbers</dt><dd><code>equals</code> <code>notEquals</code> <code>gt</code> <code>gte</code> <code>lt</code> <code>lte</code> <code>between</code> <code>notBetween</code></dd></div>
+<div><dt>Dates</dt><dd><code>inDateRange</code> <code>notInDateRange</code> <code>beforeDate</code> <code>afterDate</code></dd></div>
+<div><dt>Anything</dt><dd><code>set</code> and <code>notSet</code></dd></div>
+</dl>
+<p>A missing value matches only <code>notSet</code>. <code>notEquals</code> doesn’t match it.</p>
+</section>
+<section class="flow">
+<h2>Dates</h2>
+<p>A date range is a phrase or a first and last day, both included. The phrases are today, yesterday, tomorrow, this, last or next followed by week, month, quarter or year, and last <i>N</i> days, weeks, months, quarters or years.</p>
+<p>Weeks start on Monday and everything is in UTC. “Last 7 days” includes today.</p>
+</section>
+<section class="flow">
+<h2>Struct attributes</h2>
+<p>All of these go in <code>@hemocube.Cube(…)</code>.</p>
+{{code pkg/core/derive.blood#pub_struct_Attrs..^} "pkg/core/derive.blood"}}
+</section>
+<section class="flow">
+<h2>Settings</h2>
+<p>For the <code>hemocube</code> program, which takes the path of a model file:</p>
+<dl class="pairs">
+<div><dt><code>HEMOCUBE_DB</code></dt><dd>A <code>postgres://</code> URL or the path of a SQLite file</dd></div>
+<div><dt><code>HEMOCUBE_TENANT</code></dt><dd>Whose rows to serve. Without it only shared cubes answer.</dd></div>
+<div><dt><code>HEMOCUBE_NOW</code></dt><dd>Fixes the date, for tests</dd></div>
+</dl>
+</section>

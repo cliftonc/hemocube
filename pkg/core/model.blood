@@ -1,0 +1,212 @@
+//! The shared model. Structs with `@derive(hemocube.Cube)` and model files both build these values.
+namespace hemocube
+
+/// What a field holds. Decides how filter values are read and how results are returned.
+@derive(Copy, std.Eq, std.Show)
+pub enum Kind {
+    Text,
+    Int,
+    Float,
+    Decimal,
+    Bool,
+    Time,
+}
+
+/// How a time is stored. Everything is read as UTC.
+@derive(Copy, std.Eq, std.Show)
+pub enum Clocking {
+    /// A native timestamp without a zone, or ISO text on SQLite.
+    Timestamp,
+    /// A native timestamp with a zone.
+    TimestampTz,
+    /// ISO 8601 text.
+    Text,
+    /// Whole seconds since 1970.
+    Unix,
+    /// Whole milliseconds since 1970.
+    UnixMs,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Agg {
+    Count,
+    CountDistinct,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Ratio,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Op {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Between,
+    NotBetween,
+    Set,
+    NotSet,
+    InDateRange,
+    NotInDateRange,
+    BeforeDate,
+    AfterDate,
+}
+
+/// A condition tree. Values stay as text until the member's kind is known.
+@derive(std.Eq, std.Show)
+pub enum Filter {
+    Test { member: str, op: Op, values: Vec<str> },
+    All { filters: Vec<Filter> },
+    Any { filters: Vec<Filter> },
+}
+
+/// Something to group or filter by.
+@derive(std.Eq, std.Show)
+pub struct Dimension {
+    pub name: str,
+    /// A column name, or an expression whose columns are written `{column}`. Trusted author code.
+    pub sql: str,
+    pub kind: Kind = Kind.Text,
+    pub title: str = "",
+    pub about: str = "",
+    pub synonyms: Vec<str> = [],
+    /// Values worth telling an agent about, such as the states of a status column.
+    pub values: Vec<str> = [],
+    pub clocking: Clocking = Clocking.Timestamp,
+    pub key: bool = false,
+}
+
+/// A number computed over many rows.
+@derive(std.Eq, std.Show)
+pub struct Measure {
+    pub name: str,
+    pub agg: Agg,
+    /// As `Dimension.sql`. Empty for a row count and for a ratio.
+    pub sql: str = "",
+    pub kind: Kind = Kind.Int,
+    pub title: str = "",
+    pub about: str = "",
+    pub synonyms: Vec<str> = [],
+    pub unit: str = "",
+    /// Only rows passing these count. Members are dimensions of the same cube, by bare name.
+    pub only: Vec<Filter> = [],
+    /// Ratio only: measures of the same cube, by bare name.
+    pub over: str = "",
+    pub under: str = "",
+    /// Ratio only: 100 turns a share into a percentage.
+    pub scale: i64 = 1,
+    /// How a time is stored, for the earliest or latest of one.
+    pub clocking: Clocking = Clocking.Timestamp,
+}
+
+/// A link from many rows of this cube to one row of `cube`.
+@derive(std.Eq, std.Show)
+pub struct Link {
+    pub cube: str,
+    pub column: str,
+    pub to_column: str = "id",
+}
+
+/// Picks the first step when several paths lead to `cube`.
+@derive(std.Eq, std.Show)
+pub struct Prefer {
+    pub cube: str,
+    pub via: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct CubeDef {
+    pub name: str,
+    pub table: str,
+    /// The column that names the owner of each row. Required unless `shared`.
+    pub tenant: str = "",
+    /// Every tenant may read every row.
+    pub shared: bool = false,
+    pub title: str = "",
+    pub about: str = "",
+    pub synonyms: Vec<str> = [],
+    pub questions: Vec<str> = [],
+    pub dimensions: Vec<Dimension> = [],
+    pub measures: Vec<Measure> = [],
+    pub links: Vec<Link> = [],
+    pub prefer: Vec<Prefer> = [],
+}
+
+/// A checked set of cubes. Only `Model.new` makes one.
+@derive(std.Eq, std.Show)
+pub struct Model {
+    priv cubes: Vec<CubeDef>,
+}
+
+/// Every fault found in a model, in plain words.
+@derive(std.Eq, std.Show)
+pub struct BadModel {
+    pub faults: Vec<str>,
+}
+
+/// Implemented by `@derive(hemocube.Cube)`.
+@deriver(hemocube.derive_cube, attrs: hemocube.Attrs, uses: [hemocube.CubeDef, hemocube.FieldDef, hemocube.build_cube])
+pub trait Cube {
+    fn cube() -> CubeDef
+}
+
+pub fn Model.cubes(m: Model) -> [CubeDef] { m.cubes }
+
+pub fn Model.find(m: Model, name: str) -> Option<view CubeDef> {
+    let .Some(i) = m.cubes.find_index { c => c.name == name } else { return .None }
+    m.cubes.get_view(i)
+}
+
+pub fn CubeDef.dimension(c: CubeDef, name: str) -> Option<view Dimension> {
+    let .Some(i) = c.dimensions.find_index { d => d.name == name } else { return .None }
+    c.dimensions.get_view(i)
+}
+
+pub fn CubeDef.measure(c: CubeDef, name: str) -> Option<view Measure> {
+    let .Some(i) = c.measures.find_index { m => m.name == name } else { return .None }
+    c.measures.get_view(i)
+}
+
+/// `c` with one more measure.
+pub fn CubeDef.with_measure(move c: CubeDef, move m: Measure) -> CubeDef {
+    c.measures.push(move m)
+    c
+}
+
+/// `c` with one more dimension.
+pub fn CubeDef.with_dimension(move c: CubeDef, move d: Dimension) -> CubeDef {
+    c.dimensions.push(move d)
+    c
+}
+
+/// `c` reaching `cube` through its link to `via`.
+pub fn CubeDef.preferring(move c: CubeDef, cube: str, via: str) -> CubeDef {
+    c.prefer.push(Prefer { cube: cube.clone(), via: via.clone() })
+    c
+}
+
+/// `c` with example questions, which `discover` matches against.
+pub fn CubeDef.answering(move c: CubeDef, questions: Vec<str>) -> CubeDef {
+    c.questions.append_cloned(questions)
+    c
+}
+
+/// A condition on a bare dimension name, for `Measure.only`.
+pub fn where_is(member: str, value: str) -> Filter {
+    Filter.Test { member: member.clone(), op: Op.Equals, values: [value.clone()] }
+}
+
+/// Splits `Cube.field`.
+pub fn split_member(member: str) -> Option<(str, str)> {
+    let at = member.find(".") catch { std.NotFound => return .None }
+    if at == 0 || at + 1 >= member.len() { return .None }
+    .Some((member[0..at].clone(), member[at + 1..member.len()].clone()))
+}

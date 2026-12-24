@@ -1,0 +1,8 @@
+Package {
+    name: "hemocube.file"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }
+        Dep { name: "yaml", source: .Blood, caps: [] }
+    ]
+}

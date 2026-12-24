@@ -1,0 +1,15 @@
+ok  blood: 15 tests passed, 0 failed
+ok  load-sqlite
+ok  load-postgres
+ok  planted-bugs: 12 of 12 planted bugs caught
+ok  compare-structs-sqlite: structs on SQLite: 51 of 60 answers match drizzle-cube, 9 differ exactly, 0 unexplained
+ok  compare-structs-postgres: structs on Postgres: 51 of 60 answers match drizzle-cube, 9 differ exactly, 0 unexplained
+ok  compare-file-sqlite: file on SQLite: 51 of 60 answers match drizzle-cube, 9 differ exactly, 0 unexplained
+ok  compare-file-postgres: file on Postgres: 51 of 60 answers match drizzle-cube, 9 differ exactly, 0 unexplained
+ok  mcp-sqlite: MCP session: 25 messages, 0 failures
+ok  samples: samples: 4 from the server, 0 out of date
+ok  quick-start: the quick start gives the answer its page shows
+ok  compare-browser-engine: WebAssembly with PGlite: 27 of 30 answers match drizzle-cube, 3 differ exactly, 0 unexplained
+ok  mcp-browser-engine: MCP session: 25 messages, 0 failures
+ok  website: site: 48 checks passed, 0 failed; the demo starts in 1.5 s from a local server
+ok  mcp-postgres: MCP session: 25 messages, 0 failures

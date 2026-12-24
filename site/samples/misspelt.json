@@ -1,0 +1,18 @@
+{
+  "valid": false,
+  "problems": [
+    {
+      "code": "measure_not_found",
+      "member": "Employees.totalSallary",
+      "message": "Employees has no measure named totalSallary",
+      "suggestions": [
+        "Employees.totalSalary"
+      ]
+    }
+  ],
+  "correctedQuery": {
+    "measures": [
+      "Employees.totalSalary"
+    ]
+  }
+}

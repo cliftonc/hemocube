@@ -1,0 +1,154 @@
+//! Finding the member an agent meant.
+namespace hemocube
+
+/// Lowercase letters and digits only, so `avg_salary` and `avgSalary` agree.
+pub fn plain(s: str) -> str {
+    let out = ""
+    let low = std.text.ascii_lower_str(s)
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b < 128 && ((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { out.push_byte(b) }
+    }
+    out
+}
+
+/// Edit distance, counting a swap as one. `cap + 1` when it is more than `cap`.
+priv fn apart(a: str, b: str, cap: u64) -> u64 { std.text.damerau_levenshtein(a, b, cap) ?? cap + 1 }
+
+/// How well a search word or phrase matches one text, from 0 to 1. The scale is drizzle-cube's.
+pub fn closeness(needle: str, text: str) -> f64 {
+    if needle.is_empty() || text.is_empty() { return 0.0 }
+    let a = std.text.ascii_lower_str(needle)
+    let b = std.text.ascii_lower_str(text)
+    if a == b { return 1.0 }
+    if b.contains(a) { return 0.9 }
+    let best = 0.0
+    for w in words_of(b) {
+        if w == a { return 0.85 }
+        if a.len() > 2 && w.len() > 2 && (w.starts_with(a) || a.starts_with(w) || w.starts_with(stem(a))) && !other_word(a, w) { best = larger(best, 0.75) }
+        best = larger(best, alike(a, w) * 0.7)
+    }
+    larger(best, alike(a, b) * 0.7)
+}
+
+/// `happi` for `happy`, as in `happiness`.
+priv fn stem(s: str) -> str { if s.len() > 4 && s.ends_with("y") { "${s[0..s.len() - 1]}i" } else { s.clone() } }
+
+/// Whether the longer of two words that start alike is more than the shorter with an ending: `country` is not a `count`.
+priv fn other_word(a: str, b: str) -> bool {
+    let (short, long) = if a.len() < b.len() { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }
+    let rest = long[short.len()..long.len()].clone()
+    rest.len() < 4 && !" s es d ed r er ing ly al ".contains(" $rest ")
+}
+
+/// Similarity by edit distance; zero when more than a third of the letters differ, as `event` does from `revenue`.
+priv fn alike(a: str, b: str) -> f64 {
+    let long = std.num.max(a.len(), b.len())
+    if long == 0 { return 0.0 }
+    let d = apart(a, b, long / 2)
+    let s = 1.0 - d.to_f64() / long.to_f64()
+    if s > 0.65 { s } else { 0.0 }
+}
+
+pub fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = ""
+    for c in s.chars() {
+        let part = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c > 127
+        if part { w.push_scalar(c) } else if !w.is_empty() { out.push(w.clone()); w = "" }
+    }
+    if !w.is_empty() { out.push(w) }
+    out
+}
+
+/// How likely `field` is what was meant by `typed`, from 0 to 1.
+priv fn guess(typed: str, name: str, title: str, synonyms: Vec<str>) -> f64 {
+    let t = plain(typed)
+    if t.is_empty() { return 0.0 }
+    let best = 0.0
+    let names: Vec<str> = [name.clone(), title.clone()]
+    for s in synonyms { names.push(s.clone()) }
+    for n in names {
+        let p = plain(n)
+        if p.is_empty() { continue }
+        if p == t { return 1.0 }
+        let d = apart(p, t, 3)
+        // Three edits turn a short name into anything, so scale them by length.
+        if d <= 3 && d * 3 <= std.num.max(p.len(), t.len()) { best = larger(best, 0.95 - d.to_f64() * 0.05) }
+        else if t.len() > 3 && p.len() > 3 && (p.contains(t) || t.contains(p)) { best = larger(best, 0.7) }
+        else { best = larger(best, closeness(words(typed), n) * 0.7) }
+    }
+    best
+}
+
+priv struct Guess { member: str, score: f64 }
+
+priv fn ranked(m: Model, member: str, measures: bool) -> Vec<Guess> {
+    let (cube, field) = split_member(member) ?? ("", member.clone())
+    let out: Vec<Guess> = []
+    for c in m.cubes() {
+        let near_cube = if cube.is_empty() { 0.9 } else { guess(cube, c.name, c.title, c.synonyms) }
+        // The right field on the wrong cube still beats a wrong field on the right one.
+        let weight = 0.8 + near_cube * 0.2
+        if measures {
+            for x in c.measures { out.push(Guess { member: "${c.name}.${x.name}", score: guess(field, x.name, x.title, x.synonyms) * weight }) }
+        } else {
+            for x in c.dimensions { out.push(Guess { member: "${c.name}.${x.name}", score: guess(field, x.name, x.title, x.synonyms) * weight }) }
+        }
+    }
+    out.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
+    out
+}
+
+/// Up to three likely members.
+pub fn near(m: Model, member: str, measures: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in ranked(m, member, measures) { if g.score > 0.45 && out.len() < 3 { out.push(g.member.clone()) } }
+    out
+}
+
+/// The problem for a name the model does not have, with a fix only when one guess stands clear.
+pub fn unknown(m: Model, member: str, measures: bool) -> Problem {
+    let list = ranked(m, member, measures)
+    let suggestions = near(m, member, measures)
+    let fix = ""
+    if !list.is_empty() && list[0].score >= 0.75 && (list.len() == 1 || list[0].score - list[1].score > 0.02) { fix = list[0].member.clone() }
+    let sort = if measures { "measure" } else { "dimension" }
+    let message = "$member is not a $sort in this model"
+    let code = "${sort}_not_found"
+    match split_member(member) {
+        .None => message = "'$member' is not a member; write it as Cube.field"
+        .Some((cube, field)) => match m.find(cube) {
+            .None => {
+                code = "cube_not_found"
+                message = "there is no cube named $cube; the cubes are ${std.text.join([c.name.clone() for c in m.cubes()], ", ")}"
+            }
+            .Some(_) => message = "$cube has no $sort named $field"
+        }
+    }
+    Problem { code, member: member.clone(), message, suggestions, fix }
+}
+
+/// `q` with every clear fix applied, or `.None` if nothing changed.
+pub fn corrected(q: Query, problems: Vec<Problem>) -> Option<Query> {
+    let swaps: Map<str, str> = Map.new()
+    for p in problems { if !p.fix.is_empty() { swaps.insert(p.member.clone(), p.fix.clone()) } }
+    if swaps.is_empty() { return .None }
+    let swap = q.clone()
+    swap.measures = [swaps.lookup(x) ?? x.clone() for x in q.measures]
+    swap.dimensions = [swaps.lookup(x) ?? x.clone() for x in q.dimensions]
+    swap.time = [TimeDim { dimension: swaps.lookup(t.dimension) ?? t.dimension.clone(), grain: t.grain, range: t.range.clone() } for t in q.time]
+    swap.order = [Sort { member: swaps.lookup(s.member) ?? s.member.clone(), down: s.down } for s in q.order]
+    swap.filters = [swapped(f, swaps) for f in q.filters]
+    .Some(swap)
+}
+
+priv fn swapped(f: Filter, swaps: Map<str, str>) -> Filter {
+    match f {
+        .Test { member, op, values } => Filter.Test { member: swaps.lookup(member) ?? member.clone(), op, values: values.clone() }
+        .All { filters } => Filter.All { filters: [swapped(x, swaps) for x in filters] }
+        .Any { filters } => Filter.Any { filters: [swapped(x, swaps) for x in filters] }
+    }
+}
+
+priv fn larger(a: f64, b: f64) -> f64 { if a > b { a } else { b } }

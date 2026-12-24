@@ -1,0 +1,177 @@
+//! Dates agents may write, resolved to exact UTC bounds.
+namespace hemocube
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Grain {
+    Day,
+    Week,
+    Month,
+    Quarter,
+    Year,
+}
+
+pub fn Grain.parse(s: str) -> Option<Grain> {
+    match std.text.ascii_lower_str(s.trim()) {
+        "day" => .Some(Grain.Day)
+        "week" => .Some(Grain.Week)
+        "month" => .Some(Grain.Month)
+        "quarter" => .Some(Grain.Quarter)
+        "year" => .Some(Grain.Year)
+        _ => .None
+    }
+}
+
+pub fn Grain.name(g: Grain) -> str {
+    match g { .Day => "day", .Week => "week", .Month => "month", .Quarter => "quarter", .Year => "year" }
+}
+
+/// From `start` up to `stop`. `open` means `stop` itself is outside, as when it is the next midnight.
+@derive(Copy, std.Eq, std.Show)
+pub struct Span {
+    pub start: std.time.Timestamp,
+    pub stop: std.time.Timestamp,
+    pub open: bool,
+}
+
+pub const RELATIVE_DATES: str = "today, yesterday, tomorrow, this/last/next week, month, quarter or year, or last N days, weeks, months, quarters or years"
+
+/// Reads one phrase or date, or a first and last date. Whole days include their last moment.
+pub fn span_of(values: Vec<str>, now: std.time.Timestamp) -> Option<Span> {
+    if values.len() == 1 {
+        let phrase = std.text.ascii_lower_str(values[0].trim())
+        if relative(phrase, std.time.utc(now).date) is .Some(r) { return .Some(r) }
+        return moment(values[0])
+    }
+    if values.len() != 2 { return .None }
+    let .Some(a) = moment(values[0]) else { return .None }
+    let .Some(b) = moment(values[1]) else { return .None }
+    if b.start.ns < a.start.ns { return .None }
+    .Some(Span { start: a.start, stop: b.stop, open: b.open })
+}
+
+/// A date covers its whole day; a date with a time is that instant.
+priv fn moment(raw: str) -> Option<Span> {
+    let s = raw.trim()
+    if s.len() == 10 {
+        let d = std.time.parse_date(s) catch { std.Malformed => return .None }
+        if d.year < 1700 || d.year > 2250 { return .None }
+        return .Some(days(d, std.time.add_days(d, 1)))
+    }
+    let text = s.replace(" ", "T")
+    if text.len() < 19 { return .None }
+    let zoned = text.ends_with("Z") || holds_after(text, "+", 19) || holds_after(text, "-", 19)
+    let t = std.time.parse_rfc3339(if zoned { text.clone() } else { "${text}Z" }) catch { std.Malformed => return .None }
+    .Some(Span { start: t, stop: t, open: false })
+}
+
+priv fn midnight(d: std.time.Date) -> std.time.Timestamp {
+    std.time.Timestamp { ns: std.time.days_from_civil(d) * 86400000000000 }
+}
+
+priv fn days(from: std.time.Date, to: std.time.Date) -> Span {
+    Span { start: midnight(from), stop: midnight(to), open: true }
+}
+
+/// The first day of the `g` that `d` is in. Weeks start on Monday.
+pub fn floor_date(d: std.time.Date, g: Grain) -> std.time.Date {
+    match g {
+        .Day => d
+        .Week => {
+            // 1970-01-01 was a Thursday, three days after a Monday.
+            let n = std.time.days_from_civil(d) + 3
+            std.time.add_days(d, -(((n % 7) + 7) % 7))
+        }
+        .Month => std.time.add_days(d, 1 - d.day.to_i64())
+        .Quarter => std.time.add_months(std.time.add_days(d, 1 - d.day.to_i64()), -((d.month.to_i64() - 1) % 3))
+        .Year => std.time.add_months(std.time.add_days(d, 1 - d.day.to_i64()), 1 - d.month.to_i64())
+    }
+}
+
+/// `n` whole `g` later than `d`, which starts one.
+pub fn step_date(d: std.time.Date, g: Grain, n: i64) -> std.time.Date {
+    match g {
+        .Day => std.time.add_days(d, n)
+        .Week => std.time.add_days(d, n * 7)
+        .Month => std.time.add_months(d, n)
+        .Quarter => std.time.add_months(d, n * 3)
+        .Year => std.time.add_months(d, n * 12)
+    }
+}
+
+priv fn relative(s: str, today: std.time.Date) -> Option<Span> {
+    let next_day = std.time.add_days(today, 1)
+    match s {
+        "today" => return .Some(days(today, next_day))
+        "yesterday" => return .Some(days(std.time.add_days(today, -1), today))
+        "tomorrow" => return .Some(days(next_day, std.time.add_days(today, 2)))
+        _ => ()
+    }
+    let parts: Vec<str> = []
+    for p in s.split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
+    if parts.len() == 2 {
+        let .Some(g) = Grain.parse(parts[1]) else { return .None }
+        let shift: i64 = match parts[0] { "this" => 0, "last" => -1, "previous" => -1, "next" => 1, _ => return .None }
+        let start = step_date(floor_date(today, g), g, shift)
+        return .Some(days(start, step_date(start, g, 1)))
+    }
+    if parts.len() == 3 && (parts[0] == "last" || parts[0] == "past") {
+        let n = std.num.parse_i64(parts[1]) catch { std.Malformed => return .None, std.Overflow => return .None }
+        if n < 1 || n > 4000 { return .None }
+        let unit = if parts[2].ends_with("s") { parts[2][0..parts[2].len() - 1].clone() } else { parts[2].clone() }
+        let .Some(g) = Grain.parse(unit) else { return .None }
+        // As drizzle-cube: N includes today, and longer units start on their first day.
+        let start = match g {
+            .Day => std.time.add_days(today, 1 - n)
+            .Week => std.time.add_days(today, 1 - n * 7)
+            .Month => step_date(floor_date(today, g), g, 1 - n)
+            .Quarter => step_date(floor_date(today, g), g, 1 - n)
+            .Year => step_date(floor_date(today, g), g, -n)
+        }
+        return .Some(days(start, next_day))
+    }
+    .None
+}
+
+/// `2026-04-01T00:00:00.000Z`, the one form every bound uses.
+pub fn stamp(t: std.time.Timestamp) -> str {
+    let ms = floor_ms(t)
+    let day = floor_div(ms, 86400000)
+    let rest = ms - day * 86400000
+    let out = std.time.format_date(std.time.civil_from_days(day))
+    out.push("T${two(rest / 3600000)}:${two(rest / 60000 % 60)}:${two(rest / 1000 % 60)}.")
+    let frac = rest % 1000
+    if frac < 100 { out.push("0") }
+    if frac < 10 { out.push("0") }
+    out.push("${frac}Z")
+    out
+}
+
+pub fn floor_ms(t: std.time.Timestamp) -> i64 { floor_div(t.ns, 1000000) }
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// How a span reads in a note: whole days by their first and last date.
+pub fn Span.say(s: Span) -> str {
+    if !s.open { return "${stamp(s.start)} to ${stamp(s.stop)}" }
+    let first = std.time.format_date(std.time.utc(s.start).date)
+    let last = std.time.format_date(std.time.add_days(std.time.utc(s.stop).date, -1))
+    if first == last { first } else { "$first to $last" }
+}
+
+priv fn holds_after(s: str, needle: str, from: u64) -> bool {
+    let _ = s.find_from(needle, from) catch { std.NotFound => return false }
+    true
+}
+
+/// A clock whose date is always `at`, for tests and for replaying old questions. Timeouts still run.
+pub layer Today(at: std.time.Timestamp): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { at }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}

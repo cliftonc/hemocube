@@ -1,0 +1,259 @@
+//! What each question should return, worked out one row at a time with no SQL and none of
+//! hemocube's planning code. Slow and plain on purpose.
+namespace hemocube.tests
+
+@derive(std.Eq, std.Show)
+pub enum Cell { Nil, Yes { is: bool }, Num { n: i64 }, Frac { over: i64, under: i64 }, Str { s: str } }
+
+@derive(std.Eq, std.Show)
+pub enum Expected {
+    /// Refused: some member cannot be reached without repeating rows.
+    Refuse,
+    Rows { rows: Vec<Vec<Cell>> },
+}
+
+priv enum Row { P { r: Place }, B { r: Buyer }, O { r: Order }, V { r: Visit } }
+
+priv fn num(x: Option<i64>) -> Cell { match x { .Some(n) => Cell.Num { n }, .None => Cell.Nil } }
+priv fn txt(x: Option<str>) -> Cell { match x { .Some(s) => Cell.Str { s: s.clone() }, .None => Cell.Nil } }
+pub fn cube_of(member: str) -> str { member.split(".")[0].clone() }
+
+/// Which cubes each cube sees a single row of. Written out by hand.
+pub fn sees(from: str, to: str) -> bool {
+    from == to || (from == "Orders" && (to == "Buyers" || to == "Places")) || (from == "Visits" && (to == "Buyers" || to == "Places")) || (from == "Buyers" && to == "Places")
+}
+
+priv fn mine(w: World, cube: str) -> Vec<Row> {
+    match cube {
+        "Places" => [Row.P { r: r.clone() } for r in w.places]
+        "Buyers" => [Row.B { r: r.clone() } for r in w.buyers if r.org == ME]
+        "Orders" => [Row.O { r: r.clone() } for r in w.orders if r.org == ME]
+        _ => [Row.V { r: r.clone() } for r in w.visits if r.org == ME]
+    }
+}
+
+/// The buyer a row belongs to, if there is one and it is this tenant's.
+priv fn buyer_of(w: World, row: Row) -> Option<Buyer> {
+    let id: Option<i64> = match row { .B { r } => return .Some(r.clone()), .O { r } => r.buyer, .V { r } => r.buyer, .P { .. } => .None }
+    for b in w.buyers { if id is .Some(n) && b.id == n && b.org == ME { return .Some(b.clone()) } }
+    .None
+}
+
+priv fn value(w: World, row: Row, member: str) -> Cell {
+    match member {
+        "Places.name" => {
+            if row is .P { r } { return txt(r.name) }
+            let .Some(b) = buyer_of(w, row) else { return Cell.Nil }
+            for p in w.places { if b.place is .Some(id) && p.id == id { return txt(p.name) } }
+            Cell.Nil
+        }
+        "Buyers.name" => match buyer_of(w, row) { .Some(b) => txt(b.name), .None => Cell.Nil }
+        "Buyers.id" => match buyer_of(w, row) { .Some(b) => Cell.Num { n: b.id }, .None => Cell.Nil }
+        "Buyers.active" => match buyer_of(w, row) { .Some(b) => match b.active { .Some(is) => Cell.Yes { is }, .None => Cell.Nil }, .None => Cell.Nil }
+        "Orders.status" => if row is .O { r } { txt(r.status) } else { Cell.Nil }
+        "Orders.amount" => if row is .O { r } { num(r.amount) } else { Cell.Nil }
+        // Times are milliseconds here whatever the column holds.
+        "Orders.at" => if row is .O { r } { num(r.at) } else { Cell.Nil }
+        "Visits.at" => if row is .V { r } { match r.at { .Some(s) => Cell.Num { n: s * 1000 }, .None => Cell.Nil } } else { Cell.Nil }
+        _ => Cell.Nil
+    }
+}
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn holds(cell: Cell, op: hemocube.Op, values: Vec<str>) -> bool {
+    if op == hemocube.Op.Set { return cell != Cell.Nil }
+    if op == hemocube.Op.NotSet { return cell == Cell.Nil }
+    match cell {
+        .Nil => false
+        .Yes { is } => values.contains(if is { "true" } else { "false" })
+        .Str { s } => match op {
+            .Equals => values.contains(s)
+            .NotEquals => !values.contains(s)
+            .Contains => values.any { v => lower(s).contains(lower(v)) }
+            .NotContains => !values.any { v => lower(s).contains(lower(v)) }
+            .StartsWith => values.any { v => lower(s).starts_with(lower(v)) }
+            _ => values.any { v => lower(s).ends_with(lower(v)) }
+        }
+        .Num { n } => number_holds(n, 1, op, values)
+        // A total that is a fraction compares by cross multiplying, so nothing is rounded.
+        .Frac { over, under } => number_holds(over, under, op, values)
+    }
+}
+
+priv fn number_holds(over: i64, under: i64, op: hemocube.Op, values: Vec<str>) -> bool {
+    let v = [(hemocube.int_of(x) ?? 0) * under for x in values]
+    match op {
+        .Gt => over > v[0]
+        .Lte => over <= v[0]
+        .Equals => v.contains(over)
+        .NotEquals => !v.contains(over)
+        _ => over >= v[0] && over <= v[1]
+    }
+}
+
+priv fn time_holds(cell: Cell, op: hemocube.Op, values: Vec<str>) -> bool {
+    let .Num { n } = cell else { return false }
+    for (words, first, last) in phrases() {
+        if words != values { continue }
+        let start = (TODAY + first) * DAY_MS
+        let stop = (TODAY + last + 1) * DAY_MS
+        return match op {
+            .InDateRange => n >= start && n < stop
+            .NotInDateRange => n < start || n >= stop
+            .BeforeDate => n < start
+            _ => n >= stop
+        }
+    }
+    false
+}
+
+priv fn is_time(member: str) -> bool { member == "Orders.at" || member == "Visits.at" }
+
+priv fn is_total(member: str) -> bool { MEASURES.contains(member) }
+
+priv fn passes(w: World, row: Row, f: hemocube.Filter) -> bool {
+    match f {
+        .All { filters } => !filters.any { x => !passes(w, row, x) }
+        .Any { filters } => filters.any { x => passes(w, row, x) }
+        .Test { member, op, values } => {
+            let c = value(w, row, member)
+            if is_time(member) { time_holds(c, op, values) } else { holds(c, op, values) }
+        }
+    }
+}
+
+pub fn row_members(f: hemocube.Filter, mut out: Vec<str>) {
+    match f {
+        .All { filters } => for x in filters { row_members(x, mut out) }
+        .Any { filters } => for x in filters { row_members(x, mut out) }
+        .Test { member, .. } => if !is_total(member) && !out.contains(member) { out.push(member.clone()) }
+    }
+}
+
+/// The first day of the period, written `YYYY-MM-DD`, by walking back a day at a time.
+priv fn period(ms: i64, g: hemocube.Grain) -> str {
+    let day = ms / DAY_MS
+    loop {
+        let d = std.time.civil_from_days(day)
+        // 2026-12-21 was a Monday.
+        let starts = match g {
+            .Day => true
+            .Week => (day - (TODAY - 3)) % 7 == 0
+            .Month => d.day == 1
+            .Quarter => d.day == 1 && (d.month == 1 || d.month == 4 || d.month == 7 || d.month == 10)
+            .Year => d.day == 1 && d.month == 1
+        }
+        if starts { return std.time.format_date(d) }
+        day -= 1
+    }
+}
+
+priv fn total(rows: Vec<Row>, measure: str) -> Cell {
+    let amounts: Vec<i64> = []
+    let paid: Vec<i64> = []
+    let seconds: Vec<i64> = []
+    let buyers: Vec<i64> = []
+    let active: i64 = 0
+    for row in rows {
+        match row {
+            .O { r } => {
+                if r.amount is .Some(a) { amounts.push(a); if r.status == .Some("paid") { paid.push(a) } }
+                if r.buyer is .Some(b) { if !buyers.contains(b) { buyers.push(b) } }
+            }
+            .V { r } => if r.seconds is .Some(s) { seconds.push(s) }
+            .B { r } => if r.active == .Some(true) { active += 1 }
+            .P { .. } => ()
+        }
+    }
+    let n = rows.len().to_i64()
+    match measure.split(".")[1] {
+        "count" => Cell.Num { n }
+        "activeCount" => Cell.Num { n: active }
+        "buyers" => Cell.Num { n: buyers.len().to_i64() }
+        "total" => added(amounts)
+        "paidTotal" => added(paid)
+        "seconds" => added(seconds)
+        "average" => fraction(added(amounts), amounts.len().to_i64())
+        "averagePerOrder" => match added(amounts) { .Num { n: sum } => fraction(Cell.Num { n: sum * 100 }, n), _ => Cell.Nil }
+        "lowest" => { amounts.sort(); if amounts.is_empty() { Cell.Nil } else { Cell.Num { n: amounts[0] } } }
+        _ => { amounts.sort(); if amounts.is_empty() { Cell.Nil } else { Cell.Num { n: amounts[amounts.len() - 1] } } }
+    }
+}
+
+priv fn added(xs: Vec<i64>) -> Cell {
+    if xs.is_empty() { return Cell.Nil }
+    let n: i64 = 0
+    for x in xs { n += x }
+    Cell.Num { n }
+}
+
+priv fn fraction(over: Cell, under: i64) -> Cell {
+    if over is .Num { n } { if under > 0 { return Cell.Frac { over: n, under } } }
+    Cell.Nil
+}
+
+/// Every row the question should return, in no order and before any limit.
+pub fn expected(w: World, q: hemocube.Query) -> Expected {
+    let rows_by = q.dimensions.clone()
+    for t in q.time { rows_by.push(t.dimension.clone()) }
+    for f in q.filters { row_members(f, mut rows_by) }
+    let bases: Vec<str> = []
+    for m in q.measures { let c = cube_of(m); if !bases.contains(c) { bases.push(c) } }
+    if bases.is_empty() {
+        // Dimensions alone are listed from the first cube mentioned that sees the rest, else any that does.
+        let tries = [cube_of(m) for m in rows_by]
+        for c in ["Places", "Buyers", "Orders", "Visits"] { tries.push(c.clone()) }
+        for c in tries { if bases.is_empty() && !rows_by.any({ m => !sees(c, cube_of(m)) }) { bases.push(c.clone()) } }
+        if bases.is_empty() { return Expected.Refuse }
+    }
+    for b in bases { if rows_by.any({ m => !sees(b, cube_of(m)) }) { return Expected.Refuse } }
+
+    let keys: Vec<Vec<Cell>> = []
+    let groups: Vec<Vec<Row>> = []
+    let from: Vec<str> = []
+    let all_keys: Vec<Vec<Cell>> = []
+    for b in bases {
+        for row in mine(w, b) {
+            let keep = !q.filters.any({ f => !only_totals(f) && !passes(w, row, f) })
+            for t in q.time { if !t.range.is_empty() && !time_holds(value(w, row, t.dimension), .InDateRange, t.range) { keep = false } }
+            if !keep { continue }
+            let key = [value(w, row, d) for d in q.dimensions]
+            for t in q.time {
+                let .Some(g) = t.grain else { continue }
+                key.push(match value(w, row, t.dimension) { .Num { n } => Cell.Str { s: period(n, g) }, _ => Cell.Nil })
+            }
+            if !all_keys.contains(key) { all_keys.push(key.clone()) }
+            let at: Option<u64> = .None
+            for i in 0..keys.len() { if from[i] == b && keys[i] == key { at = .Some(i) } }
+            match at {
+                .Some(i) => groups[i].push(row.clone())
+                .None => { keys.push(key); groups.push([row.clone()]); from.push(b.clone()) }
+            }
+        }
+    }
+    // With nothing to split by there is always one row, even over no data.
+    if q.dimensions.is_empty() && q.time.is_empty() && all_keys.is_empty() { all_keys.push([]) }
+
+    let out: Vec<Vec<Cell>> = []
+    for key in all_keys {
+        let row = key.clone()
+        for m in q.measures {
+            let of: Vec<Row> = []
+            for i in 0..keys.len() { if from[i] == cube_of(m) && keys[i] == key { of = groups[i].clone() } }
+            row.push(total(of, m))
+        }
+        let keep = true
+        for f in q.filters {
+            if f is .Test { member, op, values } {
+                if let_total(q, member) is .Some(i) { if !holds(row[key.len() + i], op, values) { keep = false } }
+            }
+        }
+        if keep { out.push(row) }
+    }
+    Expected.Rows { rows: out }
+}
+
+priv fn only_totals(f: hemocube.Filter) -> bool { f is .Test { member, .. } && is_total(member) }
+
+priv fn let_total(q: hemocube.Query, member: str) -> Option<u64> { q.measures.find_index { m => m == member } }

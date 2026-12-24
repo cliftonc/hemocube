@@ -1,0 +1,15 @@
+{
+  "problems": [
+    {
+      "code": "would_double_count",
+      "member": "Teams.name",
+      "message": "Employees.totalSalary cannot be split or filtered by Teams.name: one row of Employees can match many rows of Teams, so it would be counted more than once",
+      "suggestions": [
+        "EmployeeTeams.count",
+        "EmployeeTeams.uniqueEmployees",
+        "EmployeeTeams.uniqueTeams",
+        "EmployeeTeams.leadCount"
+      ]
+    }
+  ]
+}

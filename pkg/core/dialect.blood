@@ -1,0 +1,149 @@
+//! Everything that differs between databases. The planner never asks which one it is on.
+namespace hemocube
+
+/// Databases that pass the whole suite. Others are refused.
+pub fn supports(d: sql.Dialect) -> bool { d == sql.Dialect.Sqlite || d == sql.Dialect.Postgres }
+
+/// One piece of SQL built from fixed text around other pieces.
+priv fn around(before: str, q: sql.Query, after: str) -> sql.Query {
+    let b = sql.begin(4, 64)
+    b.lit(before)
+    b.push_query(q)
+    b.lit(after)
+    b.finish()
+}
+
+priv fn raw(s: str) -> sql.Query { sql.unsafe_raw(s) }
+
+/// A Postgres timestamp without a zone, in UTC.
+priv fn pg_utc(col: sql.Query, how: Clocking) -> sql.Query {
+    match how {
+        .Timestamp => col.clone()
+        .TimestampTz => around("(", col, " AT TIME ZONE 'UTC')")
+        .Text => around("(CAST(", col, " AS TIMESTAMPTZ) AT TIME ZONE 'UTC')")
+        .Unix => around("(to_timestamp(", col, ") AT TIME ZONE 'UTC')")
+        .UnixMs => around("(to_timestamp(", col, " / 1000.0) AT TIME ZONE 'UTC')")
+    }
+}
+
+/// The arguments SQLite's date functions need to read the column.
+priv fn lite_args(col: sql.Query, how: Clocking) -> sql.Query {
+    match how {
+        .Unix => around("", col, ", 'unixepoch'")
+        .UnixMs => around("", col, " / 1000.0, 'unixepoch'")
+        _ => col.clone()
+    }
+}
+
+/// The moment as ISO text, which sorts in time order.
+pub fn full_time(d: sql.Dialect, col: sql.Query, how: Clocking) -> sql.Query {
+    if d == sql.Dialect.Postgres {
+        around("to_char(", pg_utc(col, how), ", 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')")
+    } else {
+        around("strftime('%Y-%m-%dT%H:%M:%fZ', ", lite_args(col, how), ")")
+    }
+}
+
+/// The first day of the bucket, as `YYYY-MM-DD`.
+pub fn bucket(d: sql.Dialect, col: sql.Query, how: Clocking, g: Grain) -> sql.Query {
+    if d == sql.Dialect.Postgres {
+        return around("to_char(date_trunc('${g.name()}', ", pg_utc(col, how), "), 'YYYY-MM-DD')")
+    }
+    let a = lite_args(col, how)
+    match g {
+        .Day => around("strftime('%Y-%m-%d', ", a, ")")
+        .Week => around("date(", a, ", 'weekday 0', '-6 days')")
+        .Month => around("strftime('%Y-%m-01', ", a, ")")
+        .Year => around("strftime('%Y-01-01', ", a, ")")
+        .Quarter => {
+            let b = sql.begin(4, 160)
+            b.push_query(around("(strftime('%Y-', ", a, ")"))
+            b.push_query(around(" || printf('%02d', (CAST(strftime('%m', ", a, ") AS INTEGER) - 1) / 3 * 3 + 1) || '-01')"))
+            b.finish()
+        }
+    }
+}
+
+/// `col <op> t`, comparing the way the column is stored.
+pub fn compare_time(d: sql.Dialect, col: sql.Query, how: Clocking, op: str, t: std.time.Timestamp) -> sql.Query {
+    let b = sql.begin(4, 64)
+    match how {
+        .Unix => {
+            // Compare in milliseconds so a bound inside a second is not rounded.
+            b.push_query(around("", col, " * 1000 $op "))
+            b.push_val(sql.Val.Int(floor_ms(t)))
+        }
+        .UnixMs => {
+            b.push_query(around("", col, " $op "))
+            b.push_val(sql.Val.Int(floor_ms(t)))
+        }
+        _ => {
+            if d == sql.Dialect.Postgres {
+                b.push_query(around("", if how == Clocking.Text { pg_utc(col, how) } else { col.clone() }, " $op CAST("))
+                b.push_val(sql.Val.Text(stamp(t)))
+                b.lit(if how == Clocking.TimestampTz { " AS TIMESTAMPTZ)" } else { " AS TIMESTAMP)" })
+            } else {
+                b.push_query(around("", full_time(d, col, how), " $op "))
+                b.push_val(sql.Val.Text(stamp(t)))
+            }
+        }
+    }
+    b.finish()
+}
+
+/// Case-insensitive match. SQLite folds only A to Z.
+pub fn like(d: sql.Dialect, col: sql.Query, pattern: str, negated: bool) -> sql.Query {
+    let word = if d == sql.Dialect.Postgres { "ILIKE" } else { "LIKE" }
+    let b = sql.begin(2, 32)
+    b.push_query(col)
+    b.lit(if negated { " NOT $word " } else { " $word " })
+    b.push_val(sql.Val.Text(pattern.clone()))
+    b.lit(" ESCAPE '\\'")
+    b.finish()
+}
+
+/// A missing total of the type its real values have, so branches of a UNION agree.
+pub fn missing(k: Kind) -> sql.Query {
+    match k {
+        .Float => raw("CAST(NULL AS DOUBLE PRECISION)")
+        .Int => raw("CAST(NULL AS NUMERIC)")
+        .Decimal => raw("CAST(NULL AS NUMERIC)")
+        _ => raw("CAST(NULL AS TEXT)")
+    }
+}
+
+/// A column ready to be added up. Single-precision columns are widened first.
+pub fn addend(col: sql.Query, k: Kind, agg: Agg) -> sql.Query {
+    if k == Kind.Float || agg == Agg.Avg { around("CAST(", col, " AS DOUBLE PRECISION)") } else { col.clone() }
+}
+
+/// Drivers return the same total as different types. This settles them by kind.
+pub fn settle(move v: sql.Val, k: Kind) -> sql.Val {
+    match k {
+        .Bool => match v {
+            .Int(n) => sql.Val.Bool(n != 0)
+            _ => v.clone()
+        }
+        .Int => match v {
+            .Text(t) => match int_of(t) {
+                .Some(n) => sql.Val.Int(n)
+                .None => sql.Val.Text(t.clone())
+            }
+            _ => v.clone()
+        }
+        .Float => match v {
+            .Int(n) => sql.Val.Real(n.to_f64())
+            .Text(t) => match (try std.num.parse_f64(t)) {
+                .Ok(n) => sql.Val.Real(n)
+                .Err(_) => sql.Val.Text(t.clone())
+            }
+            _ => v.clone()
+        }
+        _ => v.clone()
+    }
+}
+
+pub fn int_of(s: str) -> Option<i64> {
+    let n = std.num.parse_i64(s) catch { std.Malformed => return .None, std.Overflow => return .None }
+    .Some(n)
+}

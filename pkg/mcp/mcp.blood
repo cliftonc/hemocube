@@ -1,0 +1,236 @@
+//! The four tools, as a Model Context Protocol server over lines of JSON.
+namespace hemocube.mcp
+
+/// Longest message accepted. A longer one is refused and skipped, not held in memory.
+pub const MAX_LINE: u64 = 1048576
+
+const VERSION: str = "0.1.0"
+const PROTOCOL: str = "2025-06-18"
+
+/// How to use the tools. MCP sends it for you; otherwise put it in your agent's instructions.
+pub const GUIDE: str = "Answers questions about business data from a fixed set of named measures and dimensions. You never write SQL. Work in this order: call discover with the user's own words, call describe if you need every field of a cube, then call query. Names look like Cube.field. If a query is refused, read the reason and suggestions and try again; a refusal about counting twice means the split is not meaningful, so use a suggested measure and say what it counts. State the dates and conditions given in notes when you answer. Groups with no rows are left out, not shown as zero, so to find what is missing compare with a full list. A row whose split is null belongs to no group. If no measure or dimension covers the question, say the data is not available rather than guess."
+
+const QUERY_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"properties":{"measures":{"type":"array","items":{"type":"string"},"description":"Numbers to compute, such as [\"Employees.count\"]"},"dimensions":{"type":"array","items":{"type":"string"},"description":"What to split by, such as [\"Departments.name\"]"},"timeDimensions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["dimension"],"properties":{"dimension":{"type":"string"},"granularity":{"type":"string","enum":["day","week","month","quarter","year"],"description":"Split by this period. Leave out to only limit the dates"},"dateRange":{"description":"A phrase (today, yesterday, this month, last quarter, last 30 days) or [first, last] as YYYY-MM-DD, both included. UTC","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":2}]}}}},"filters":{"type":"array","description":"All must hold. Each is {member, operator, values}, or {and:[...]} or {or:[...]}. A filter on a measure limits the totals","items":{"type":"object","properties":{"member":{"type":"string"},"operator":{"type":"string","enum":["equals","notEquals","contains","notContains","startsWith","endsWith","gt","gte","lt","lte","between","notBetween","set","notSet","inDateRange","notInDateRange","beforeDate","afterDate"]},"values":{"type":"array","items":{"type":["string","number","boolean"]}},"and":{"type":"array","items":{"type":"object"}},"or":{"type":"array","items":{"type":"object"}}}}},"order":{"type":"object","additionalProperties":{"type":"string","enum":["asc","desc"]},"description":"Such as {\"Employees.count\":\"desc\"}. Members must also be asked for"},"limit":{"type":"integer","minimum":0,"maximum":1000,"description":"Rows to return. 100 if left out"},"offset":{"type":"integer","minimum":0}}}"#
+
+/// The four tools as JSON, with a name, description and input schema each. For an agent that calls
+/// `call_tool` directly; one that speaks MCP is told them by `serve`.
+pub fn tools_json() -> str {
+    let hints = r#""annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+    let out = r#"{"tools":[{"name":"discover","description":"Find which cubes, measures and dimensions fit a question. Start here. Pass the user's words; leave question out to list every cube.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"question":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20,"description":"Cubes to return. 5 if left out"}}},"#
+    out.push(hints)
+    out.push(r#"},{"name":"describe","description":"Everything about one cube: each measure and dimension, what it means, the values it can take, and which other cubes can split it.","inputSchema":{"type":"object","additionalProperties":false,"required":["cube"],"properties":{"cube":{"type":"string"}}},"#)
+    out.push(hints)
+    out.push(r#"},{"name":"validate","description":"Check a query without running it. Returns each problem with suggestions, and a corrected query when the intent is clear.","inputSchema":"#)
+    out.push(QUERY_SCHEMA)
+    out.push(",")
+    out.push(hints)
+    out.push(r#"},{"name":"query","description":"Run a query and return its rows, what each column means, and notes on the dates and conditions applied. A bad query is refused with reasons and suggestions.","inputSchema":"#)
+    out.push(QUERY_SCHEMA)
+    out.push(",")
+    out.push(hints)
+    out.push("}]}")
+    out
+}
+
+/// What a tool returns: JSON text, and whether it is a failure the agent should act on.
+pub struct Reply {
+    pub text: str,
+    pub failed: bool,
+}
+
+/// Runs one tool. `.None` means there is no such tool.
+pub fn call_tool(m: hemocube.Model, scope: hemocube.Scope, name: str, args: std.json.Value) -> Option<Reply> needs { sql.Db, std.sys.Clock } {
+    match name {
+        "discover" => .Some(discover(m, args))
+        "describe" => .Some(describe(m, args))
+        "validate" => .Some(validate(m, args))
+        "query" => .Some(query(m, scope, args))
+        _ => .None
+    }
+}
+
+priv fn refusal(problems: Vec<hemocube.Problem>, better: Option<hemocube.Query>) -> Reply {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    hemocube.write_problems(problems, better, mut w)
+    w.end_object()
+    Reply { text: w.finish(), failed: true }
+}
+
+priv fn misused(message: str) -> Reply {
+    refusal([hemocube.Problem { code: "syntax_error", message: message.clone() }], .None)
+}
+
+/// The first key of `args` that `known` does not list.
+priv fn stray(args: std.json.Value, known: Vec<str>) -> Option<str> {
+    if args is .Object { keys, .. } {
+        for i in 0..keys.len() { if !known.contains(keys[i]) { return .Some(keys[i].clone()) } }
+    }
+    .None
+}
+
+priv fn discover(m: hemocube.Model, args: std.json.Value) -> Reply {
+    if stray(args, ["question", "limit"]) is .Some(k) { return misused("discover takes question and limit, not '$k'") }
+    let question = ""
+    if args.get_view("question") is .Some(q) {
+        if q is .Str { value } { question = value.clone() } else { return misused("question must be text") }
+    }
+    let limit: u64 = 5
+    if args.get_view("limit") is .Some(v) {
+        let .Some(n) = v.as_u64() else { return misused("limit must be a whole number from 1 to 20") }
+        if n < 1 || n > 20 { return misused("limit must be a whole number from 1 to 20") }
+        limit = n
+    }
+    let w = std.json.Writer.new()
+    m.write_discovery(question, limit, mut w)
+    Reply { text: w.finish(), failed: false }
+}
+
+priv fn describe(m: hemocube.Model, args: std.json.Value) -> Reply {
+    if stray(args, ["cube"]) is .Some(k) { return misused("describe takes cube, not '$k'") }
+    let name = match args.get_view("cube") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if name.is_empty() { return misused("describe needs the name of a cube") }
+    let w = std.json.Writer.new()
+    try { m.write_cube(name, mut w)? } catch { hemocube.Refused { problems } => return refusal(problems, .None) }
+    Reply { text: w.finish(), failed: false }
+}
+
+priv fn validate(m: hemocube.Model, args: std.json.Value) -> Reply needs { std.sys.Clock } {
+    let q = hemocube.Query.from_json(args) catch { hemocube.Refused { problems } => return refusal(problems, .None) }
+    let problems = m.problems(q, hemocube.now())
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("valid", problems.is_empty())
+    if !problems.is_empty() { hemocube.write_problems(problems, better(m, q, problems), mut w) }
+    w.end_object()
+    Reply { text: w.finish(), failed: false }
+}
+
+/// A corrected query is offered only when it would run.
+priv fn better(m: hemocube.Model, q: hemocube.Query, problems: Vec<hemocube.Problem>) -> Option<hemocube.Query> needs { std.sys.Clock } {
+    let .Some(fixed) = hemocube.corrected(q, problems) else { return .None }
+    if m.problems(fixed, hemocube.now()).is_empty() { .Some(fixed) } else { .None }
+}
+
+priv fn query(m: hemocube.Model, scope: hemocube.Scope, args: std.json.Value) -> Reply needs { sql.Db, std.sys.Clock } {
+    let q = hemocube.Query.from_json(args) catch { hemocube.Refused { problems } => return refusal(problems, .None) }
+    try {
+        let a = m.ask(q, scope)?
+        let w = std.json.Writer.new()
+        a.write(mut w)
+        Reply { text: w.finish(), failed: false }
+    } catch {
+        hemocube.Refused { problems } => refusal(problems, better(m, q, problems))
+        hemocube.Failed { why } => refusal([hemocube.Problem { code: "database_error", message: why }], .None)
+    }
+}
+
+/// Answers one message. `.None` when no reply is due.
+pub fn handle(m: hemocube.Model, scope: hemocube.Scope, line: [u8]) -> Option<str> needs { sql.Db, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let req = jsonrpc.parse_request_view(line) catch { jsonrpc.Error => {
+        let bad = if (try std.json.Value.parse_bytes(line)).is_ok() { jsonrpc.RpcError.invalid_request() } else { jsonrpc.RpcError.parse_error() }
+        jsonrpc.encode_error_into(jsonrpc.Id.Null, bad, mut out)
+        return text_of(move out)
+    } }
+    let .Some(idv) = req.id else { return .None }
+    let id = idv.to_id() catch { jsonrpc.Error => jsonrpc.Id.Null }
+    let done = try { answer(m, scope, req)? } catch { jsonrpc.RpcError { code, message, data } => {
+        jsonrpc.encode_error_into(id, jsonrpc.RpcError { code, message, data }, mut out)
+        return text_of(move out)
+    } }
+    jsonrpc.encode_result_raw_into(id, done, mut out) catch { jsonrpc.Error => {
+        out.clear()
+        jsonrpc.encode_error_into(id, jsonrpc.RpcError.internal_error("the reply could not be written"), mut out)
+    } }
+    text_of(move out)
+}
+
+priv fn text_of(move out: std.bytes.Bytes) -> Option<str> {
+    let s = out.into_str() catch { std.Malformed => return .None }
+    .Some(s)
+}
+
+priv fn answer(m: hemocube.Model, scope: hemocube.Scope, req: jsonrpc.RequestView) -> str needs { sql.Db, std.sys.Clock } fails { jsonrpc.RpcError } {
+    let method = req.method_str() catch { _ => fail jsonrpc.RpcError.invalid_request() }
+    match method {
+        "initialize" => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("protocolVersion", PROTOCOL)
+            w.key("capabilities")
+            w.begin_object()
+            w.key("tools")
+            w.begin_object()
+            w.end_object()
+            w.end_object()
+            w.key("serverInfo")
+            w.begin_object()
+            w.field_str("name", "hemocube")
+            w.field_str("version", VERSION)
+            w.end_object()
+            w.field_str("instructions", GUIDE)
+            w.end_object()
+            w.finish()
+        }
+        "ping" => "{}"
+        "tools/list" => tools_json()
+        "tools/call" => {
+            let params = std.json.Value.parse_bytes(req.params_raw) catch { _ => fail jsonrpc.RpcError.invalid_params("tools/call needs params") }
+            let name = match params.get_view("name") { .Some(v) => v.as_str() ?? "", .None => "" }
+            let args = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => std.json.object().finish() }
+            if !args.is_object() { fail jsonrpc.RpcError.invalid_params("arguments must be an object") }
+            let .Some(r) = call_tool(m, scope, name, args) else { fail jsonrpc.RpcError.invalid_params("there is no tool named '$name'") }
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.key("content")
+            w.begin_array()
+            w.begin_object()
+            w.field_str("type", "text")
+            w.field_str("text", r.text)
+            w.end_object()
+            w.end_array()
+            if r.failed { w.field_bool("isError", true) }
+            w.end_object()
+            w.finish()
+        }
+        _ => fail jsonrpc.RpcError.method_not_found_name(method)
+    }
+}
+
+/// Serves one agent until its input ends.
+pub fn serve(m: hemocube.Model, scope: hemocube.Scope) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    let skipping = false
+    loop {
+        if std.sys.Stdio.read_in(mut input)? == 0 { break }
+        let start: u64 = 0
+        let at = scanned
+        while at < input.len() {
+            if input.view_of()[at] == 10 {
+                if !skipping && at > start { reply(handle(m, scope, input.view_of()[start..at]))? }
+                skipping = false
+                start = at + 1
+            }
+            at += 1
+        }
+        input.consume(start)
+        if input.len() > MAX_LINE {
+            if !skipping {
+                let out = std.bytes.Bytes.new()
+                jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.invalid_request_msg("the message is longer than $MAX_LINE bytes"), mut out)
+                reply(text_of(move out))?
+            }
+            skipping = true
+            input.clear()
+        }
+        scanned = input.len()
+    }
+    if !skipping && input.len() > 0 { reply(handle(m, scope, input.view_of()))? }
+}
+
+priv fn reply(line: Option<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(s) = line else { return }
+    std.sys.Stdio.write_out("$s\n")?
+}

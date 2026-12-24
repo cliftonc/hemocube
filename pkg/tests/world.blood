@@ -1,0 +1,142 @@
+//! A small world for random tests: four tables whose links lead nowhere, across tenants, or two ways round.
+namespace hemocube.tests
+
+/// The tenant every question is asked for. Rows of tenant 2 must never show.
+pub const ME: i64 = 1
+/// 2026-12-24, a Thursday, counted in days from 1970.
+pub const TODAY: i64 = 20811
+const DAY_MS: i64 = 86400000
+
+@derive(std.Eq, std.Show)
+pub struct Place { pub id: i64, pub name: Option<str> }
+
+@derive(std.Eq, std.Show)
+pub struct Buyer { pub id: i64, pub org: i64, pub name: Option<str>, pub place: Option<i64>, pub active: Option<bool> }
+
+@derive(std.Eq, std.Show)
+pub struct Order { pub id: i64, pub org: i64, pub buyer: Option<i64>, pub place: Option<i64>, pub amount: Option<i64>, pub status: Option<str>, pub at: Option<i64> }
+
+/// `at` is in whole seconds here, since the column holds Unix seconds.
+@derive(std.Eq, std.Show)
+pub struct Visit { pub id: i64, pub org: i64, pub buyer: Option<i64>, pub seconds: Option<i64>, pub at: Option<i64> }
+
+@derive(std.Eq, std.Show)
+pub struct World { pub places: Vec<Place>, pub buyers: Vec<Buyer>, pub orders: Vec<Order>, pub visits: Vec<Visit> }
+
+pub fn model() -> hemocube.Model fails { hemocube.BadModel } {
+    let id = hemocube.Dimension { name: "id", sql: "id", kind: .Int, key: true }
+    let name = hemocube.Dimension { name: "name", sql: "name" }
+    let count = hemocube.Measure { name: "count", agg: .Count }
+    hemocube.Model.new([
+        hemocube.CubeDef { name: "Places", table: "t_places", shared: true, dimensions: [id.clone(), name.clone()], measures: [count.clone()] }
+        hemocube.CubeDef {
+            name: "Buyers", table: "t_buyers", tenant: "org"
+            dimensions: [id.clone(), name.clone(), hemocube.Dimension { name: "active", sql: "active", kind: .Bool }]
+            measures: [count.clone(), hemocube.Measure { name: "activeCount", agg: .Count, only: [hemocube.where_is("active", "true")] }]
+            links: [hemocube.Link { cube: "Places", column: "place" }]
+        }
+        hemocube.CubeDef {
+            name: "Orders", table: "t_orders", tenant: "org"
+            dimensions: [
+                id.clone(), hemocube.Dimension { name: "status", sql: "status" }
+                hemocube.Dimension { name: "amount", sql: "amount", kind: .Int }
+                hemocube.Dimension { name: "at", sql: "at", kind: .Time }
+            ]
+            measures: [
+                count.clone()
+                hemocube.Measure { name: "total", agg: .Sum, sql: "amount" }
+                hemocube.Measure { name: "average", agg: .Avg, sql: "amount" }
+                hemocube.Measure { name: "lowest", agg: .Min, sql: "amount" }
+                hemocube.Measure { name: "highest", agg: .Max, sql: "amount" }
+                hemocube.Measure { name: "buyers", agg: .CountDistinct, sql: "buyer" }
+                hemocube.Measure { name: "paidTotal", agg: .Sum, sql: "amount", only: [hemocube.where_is("status", "paid")] }
+                hemocube.Measure { name: "averagePerOrder", agg: .Ratio, over: "total", under: "count", scale: 100 }
+            ]
+            links: [hemocube.Link { cube: "Places", column: "place" }, hemocube.Link { cube: "Buyers", column: "buyer" }]
+            // Both lead to Places. The indirect one is chosen, so taking the direct one is caught.
+            prefer: [hemocube.Prefer { cube: "Places", via: "Buyers" }]
+        }
+        hemocube.CubeDef {
+            name: "Visits", table: "t_visits", tenant: "org"
+            dimensions: [id, hemocube.Dimension { name: "at", sql: "at", kind: .Time, clocking: .Unix }]
+            measures: [count, hemocube.Measure { name: "seconds", agg: .Sum, sql: "seconds" }]
+            links: [hemocube.Link { cube: "Buyers", column: "buyer" }]
+        }
+    ])?
+}
+
+priv fn maybe(mut t: std.Tape, lo: i64, hi: i64) -> Option<i64> {
+    if t.pick(5) == 4 { .None } else { .Some(t.int_span(lo, hi)) }
+}
+
+/// Text that trips careless matching: wildcards, case, quotes, and the empty string.
+priv fn word(mut t: std.Tape) -> Option<str> {
+    match t.pick(8) { 0 => .Some("paid"), 1 => .Some("Paid"), 2 => .Some("a%b"), 3 => .Some("a_b"), 4 => .Some("it's"), 5 => .Some(""), 6 => .Some("axb"), _ => .None }
+}
+
+/// Mostly this tenant, so there is something to count.
+priv fn tenant(mut t: std.Tape) -> i64 { if t.pick(4) == 3 { 2 } else { ME } }
+
+/// The first, middle or last moment of a day, near today or near an edge of a period.
+priv fn moment(mut t: std.Tape) -> i64 {
+    let days: Vec<i64> = [0, -1, 1, -3, -4, -6, -7, 3, 4, -23, -24, -53, -54, -84, -85, -176, -177, -357, -358, 7, 8]
+    let day = TODAY + days[t.pick(days.len())]
+    let ms: i64 = match t.pick(3) { 0 => 0, 1 => 43200000, _ => DAY_MS - 1 }
+    day * DAY_MS + ms
+}
+
+pub fn world(mut t: std.Tape) -> World {
+    let w = World { places: [], buyers: [], orders: [], visits: [] }
+    for i in 0..t.pick(4) { w.places.push(Place { id: i.to_i64() + 1, name: word(mut t) }) }
+    for i in 0..t.pick(7) { w.buyers.push(Buyer { id: i.to_i64() + 1, org: tenant(mut t), name: word(mut t), place: maybe(mut t, 1, 3), active: if t.pick(4) == 3 { .None } else { .Some(t.bool()) } }) }
+    for i in 0..t.pick(16) {
+        let org = tenant(mut t)
+        let buyer = maybe(mut t, 1, 5)
+        let place = maybe(mut t, 1, 3)
+        let amount = maybe(mut t, -5, 20)
+        let status = word(mut t)
+        let at: Option<i64> = if t.pick(6) == 5 { .None } else { .Some(moment(mut t)) }
+        w.orders.push(Order { id: i.to_i64() + 1, org, buyer, place, amount, status, at })
+    }
+    for i in 0..t.pick(12) {
+        let org = tenant(mut t)
+        let buyer = maybe(mut t, 1, 5)
+        let seconds = maybe(mut t, 0, 9)
+        let at: Option<i64> = if t.pick(6) == 5 { .None } else { .Some(moment(mut t) / 1000) }
+        w.visits.push(Visit { id: i.to_i64() + 1, org, buyer, seconds, at })
+    }
+    w
+}
+
+pub fn create() needs { sql.Db } fails { sql.Error } {
+    for s in [
+        "CREATE TABLE t_places (id bigint PRIMARY KEY, name text)"
+        "CREATE TABLE t_buyers (id bigint PRIMARY KEY, org bigint NOT NULL, name text, place bigint, active boolean)"
+        "CREATE TABLE t_orders (id bigint PRIMARY KEY, org bigint NOT NULL, buyer bigint, place bigint, amount bigint, status text, at timestamp)"
+        "CREATE TABLE t_visits (id bigint PRIMARY KEY, org bigint NOT NULL, buyer bigint, seconds bigint, at bigint)"
+    ] { let _ = sql.exec(s, [])? }
+}
+
+priv fn int(x: Option<i64>) -> sql.Val { match x { .Some(n) => sql.int(n), .None => sql.null() } }
+priv fn text(x: Option<str>) -> sql.Val { match x { .Some(s) => sql.text(s), .None => sql.null() } }
+
+/// Written with a space and no zone, as Postgres and SQLite both print it.
+priv fn written(at: Option<i64>) -> sql.Val {
+    let .Some(ms) = at else { return sql.null() }
+    let day = ms / DAY_MS
+    let rest = ms - day * DAY_MS
+    let clock = if rest == 0 { "00:00:00" } else if rest == 43200000 { "12:00:00" } else { "23:59:59.999" }
+    sql.text("${std.time.format_date(std.time.civil_from_days(day))} $clock")
+}
+
+/// Replaces every row with `w`.
+pub fn fill(w: World) needs { sql.Db } fails { sql.Error } {
+    for t in ["t_places", "t_buyers", "t_orders", "t_visits"] { let _ = sql.exec("DELETE FROM $t", [])? }
+    for r in w.places { let _ = sql.exec("INSERT INTO t_places VALUES (?, ?)", [sql.int(r.id), text(r.name)])? }
+    for r in w.buyers {
+        let active = match r.active { .Some(b) => sql.Val.Bool(b), .None => sql.null() }
+        let _ = sql.exec("INSERT INTO t_buyers VALUES (?, ?, ?, ?, ?)", [sql.int(r.id), sql.int(r.org), text(r.name), int(r.place), active])?
+    }
+    for r in w.orders { let _ = sql.exec("INSERT INTO t_orders VALUES (?, ?, ?, ?, ?, ?, ?)", [sql.int(r.id), sql.int(r.org), int(r.buyer), int(r.place), int(r.amount), text(r.status), written(r.at)])? }
+    for r in w.visits { let _ = sql.exec("INSERT INTO t_visits VALUES (?, ?, ?, ?, ?)", [sql.int(r.id), sql.int(r.org), int(r.buyer), int(r.seconds), int(r.at)])? }
+}

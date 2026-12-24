@@ -1,0 +1,31 @@
+<!-- Choices | Why hemocube looks like this | Why the agent translates, why some questions are refused, and what was taken from drizzle-cube. -->
+<section class="flow">
+<p class="label">Choices</p><h1>Why it looks like this</h1>
+<p class="lead">A wrong number that looks right is worse than no number. Most of the decisions here follow from that.</p>
+<h2>Agents don’t get SQL</h2>
+<p>Handing an agent a database login and letting it run whatever it writes is a bad idea. A prompt hidden in a support ticket could ask it for another customer’s data, and nothing would be in the way. A read-only login stops the damage but not the reading, and it does nothing about wrong totals.</p>
+<p>So there is no tool here that takes SQL, and no setting that adds one. The most an agent can do is ask for measures you defined, for the tenant you chose.</p>
+</section>
+<section class="flow">
+<h2>Your agent does the talking</h2>
+<p>hemocube could have called a language model itself. It doesn’t, because the agent asking already is one. It knows the conversation, and it can ask you what you meant. That also leaves nothing to configure: no key, no prompts, no second bill.</p>
+</section>
+<section class="flow">
+<h2>Refusing beats approximating</h2>
+<p>Many tools will split any total by any column and leave you to notice the repeats. hemocube stops. The cost is that some reasonable questions take two steps, such as the salary of one team. The refusal has to be good enough for an agent to find the second step, so it says why and names measures that would work.</p>
+</section>
+<section class="flow">
+<h2>Empty groups are left out</h2>
+<p>If a team has nobody in it, “people per team” doesn’t list it with a zero. Counting starts from the memberships, and there aren’t any. The agent is told this, and to compare with a full list when you ask what’s missing. In our check it did, and found the one empty team.</p>
+<p>The opposite case is kept. A team with no department still counts, under an empty name, so the parts add up to the whole.</p>
+</section>
+<section class="flow">
+<h2>What came from drizzle-cube</h2>
+<p>The query format, the filter rules and the idea of discovery tools come from <a href="https://github.com/cliftonc/drizzle-cube">drizzle-cube</a>, a TypeScript semantic layer. Its planner did not come along. drizzle-cube handles more kinds of join and has caching, dashboards and funnels. hemocube uses one plan shape for every question, which is a good deal easier to test.</p>
+<p>We ran the same questions through both. <a href="proof.html#the-same-questions-to-drizzle-cube">The results</a> include the nine answers where they differ.</p>
+</section>
+<section class="flow">
+<h2>SQLite and Postgres first</h2>
+<p>Blood ships adapters for those two. Everything that differs between them is in one file, <code>dialect.blood</code>, and a database counts as supported only when it passes the whole test suite.</p>
+<p>The same code compiles to WebAssembly. In the <a href="demo/">demo</a> the only new part is a small layer that hands queries to a Postgres running in your browser.</p>
+</section>

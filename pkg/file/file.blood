@@ -1,0 +1,347 @@
+//! Reads an Apache Ossie semantic model (version 0.3) into cubes.
+//!
+//! Ossie has no place for a tenant column or a preferred path, so they are read from a dataset's
+//! `nonportable_extensions`: HEMOCUBE {tenant, shared, title, synonyms, prefer}, or the
+//! `security.column` that drizzle-cube exports.
+namespace hemocube.file
+
+pub struct Loaded {
+    pub cubes: Vec<hemocube.CubeDef>,
+    /// Each member left out, and why. Nothing is dropped without a line here.
+    pub skipped: Vec<str>,
+}
+
+pub struct BadFile { pub faults: Vec<str> }
+
+/// A measure's text, kept until every plain measure is known, since a ratio names others.
+priv struct Late { cube: str, name: str, text: str, title: str, about: str, synonyms: Vec<str> }
+
+pub fn load(text: str) -> Loaded fails { BadFile } {
+    let options = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, max_nodes: 200000, max_input_bytes: 8000000, ..yaml.Options.default() }
+    let doc = yaml.parse_with(text, options) catch { yaml.Error { line, msg, .. } => fail BadFile { faults: ["line $line: $msg"] } }
+    let .Some(root) = doc.root_id() else { fail BadFile { faults: ["the file is empty"] } }
+    if doc.get(root, "semantic_model").is_some() { fail BadFile { faults: ["this file uses the old semantic_model wrapper; move its contents to the top level"] } }
+    let version = word(doc, root, "version")
+    if !version.starts_with("0.3") { fail BadFile { faults: ["the version is '$version', and only Ossie 0.3 is supported"] } }
+    let faults: Vec<str> = []
+    let skipped: Vec<str> = []
+    let cubes: Vec<hemocube.CubeDef> = []
+    let late: Vec<Late> = []
+    for d in list(doc, root, "datasets") { cubes.push(dataset(doc, d, mut late, mut skipped, mut faults)) }
+    if cubes.is_empty() { faults.push("the file has no datasets") }
+    for r in list(doc, root, "relationships") { relationship(doc, r, mut cubes, mut skipped, mut faults) }
+    for x in list(doc, root, "metrics") { late.push(late_of(doc, x, "")) }
+    for l in late { ratio(l, mut cubes, mut skipped) }
+    // Drop the column notes that `dataset` left for relationships.
+    for i in 0..cubes.len() { cubes[i].links = [l.clone() for l in cubes[i].links if !l.cube.is_empty()] }
+    if !faults.is_empty() { fail BadFile { faults } }
+    Loaded { cubes, skipped }
+}
+
+priv fn word(doc: yaml.Doc, at: yaml.NodeId, key: str) -> str {
+    match doc.get(at, key) { .Some(n) => doc.as_str(n) ?? "", .None => "" }
+}
+
+priv fn list(doc: yaml.Doc, at: yaml.NodeId, key: str) -> Vec<yaml.NodeId> {
+    let out: Vec<yaml.NodeId> = []
+    let .Some(n) = doc.get(at, key) else { return out }
+    if doc.kind(n) != yaml.NodeKind.Seq { return out }
+    let next = doc.first_child(n)
+    while next is .Some(c) {
+        out.push(c)
+        next = doc.next_child(n, c)
+    }
+    out
+}
+
+/// A list of words, or one word standing for a list of one.
+priv fn texts(doc: yaml.Doc, at: yaml.NodeId, key: str) -> Vec<str> {
+    let items = list(doc, at, key)
+    if items.is_empty() {
+        let one = word(doc, at, key)
+        return if one.is_empty() { [] } else { [one] }
+    }
+    [doc.as_str(i) ?? "" for i in items]
+}
+
+priv fn extension(doc: yaml.Doc, at: yaml.NodeId, vendor: str) -> Option<yaml.NodeId> {
+    for e in list(doc, at, "nonportable_extensions") { if word(doc, e, "vendor_name") == vendor { return doc.get(e, "data") } }
+    .None
+}
+
+priv fn synonyms(doc: yaml.Doc, at: yaml.NodeId) -> Vec<str> {
+    match doc.get(at, "ai_context") { .Some(c) => texts(doc, c, "synonyms"), .None => [] }
+}
+
+/// The description, with any instructions meant for an agent.
+priv fn about(doc: yaml.Doc, at: yaml.NodeId) -> str {
+    let out = word(doc, at, "description")
+    let .Some(c) = doc.get(at, "ai_context") else { return out }
+    let extra = if doc.kind(c) == yaml.NodeKind.Scalar { doc.as_str(c) ?? "" } else { word(doc, c, "instructions") }
+    if extra.is_empty() { out } else if out.is_empty() { extra } else { "$out. $extra" }
+}
+
+priv fn hidden(doc: yaml.Doc, at: yaml.NodeId) -> bool {
+    let .Some(m) = doc.get(at, "extended_metadata") else { return false }
+    match doc.get(m, "hidden") { .Some(h) => doc.as_bool(h) ?? false, .None => false }
+}
+
+priv fn expression(doc: yaml.Doc, at: yaml.NodeId) -> str {
+    match doc.get(at, "expression") { .Some(e) => word(doc, e, "sql"), .None => "" }
+}
+
+priv fn kind_of(datatype: str) -> Option<hemocube.Kind> {
+    match datatype {
+        "String" => .Some(hemocube.Kind.Text)
+        "Integer" => .Some(hemocube.Kind.Int)
+        "Decimal" => .Some(hemocube.Kind.Decimal)
+        "Float" => .Some(hemocube.Kind.Float)
+        "Boolean" => .Some(hemocube.Kind.Bool)
+        "Date" => .Some(hemocube.Kind.Time)
+        "DateTime" => .Some(hemocube.Kind.Time)
+        "DateTimeTz" => .Some(hemocube.Kind.Time)
+        _ => .None
+    }
+}
+
+/// Every field of a dataset by name, including those agents never see.
+priv struct Field { name: str, sql: str, kind: Option<hemocube.Kind>, clocking: hemocube.Clocking }
+
+priv fn dataset(doc: yaml.Doc, at: yaml.NodeId, mut late: Vec<Late>, mut skipped: Vec<str>, mut faults: Vec<str>) -> hemocube.CubeDef {
+    let name = word(doc, at, "name")
+    let c = hemocube.CubeDef { name: name.clone(), table: word(doc, at, "source"), title: hemocube.words(name), about: about(doc, at), synonyms: synonyms(doc, at) }
+    if doc.get(at, "ai_context") is .Some(ctx) { c.questions = texts(doc, ctx, "examples") }
+    if extension(doc, at, "DRIZZLE_CUBE") is .Some(x) {
+        if doc.get(x, "security") is .Some(s) { c.tenant = word(doc, s, "column") }
+        let title = word(doc, x, "title")
+        if !title.is_empty() { c.title = title }
+    }
+    if extension(doc, at, "HEMOCUBE") is .Some(x) {
+        let tenant = word(doc, x, "tenant")
+        if !tenant.is_empty() { c.tenant = tenant }
+        if doc.get(x, "shared") is .Some(s) { c.shared = doc.as_bool(s) ?? false }
+        let title = word(doc, x, "title")
+        if !title.is_empty() { c.title = title }
+        if doc.get(x, "prefer") is .Some(p) { prefer(doc, p, mut c) }
+    }
+
+    let keys = texts(doc, at, "primary_key")
+    let fields: Vec<Field> = []
+    for f in list(doc, at, "fields") {
+        let field = word(doc, f, "name")
+        let source = expression(doc, f)
+        let sql = translate(source, []) catch { Unsupported { why } => {
+            skipped.push("$name.$field: $why")
+            continue
+        } }
+        let datatype = word(doc, f, "datatype")
+        let is_time = match doc.get(f, "dimension") {
+            .Some(d) => match doc.get(d, "is_time") { .Some(t) => doc.as_bool(t) ?? false, .None => false }
+            .None => false
+        }
+        let kind = kind_of(datatype)
+        if is_time { kind = .Some(hemocube.Kind.Time) }
+        let clocking = if datatype == "DateTimeTz" { hemocube.Clocking.TimestampTz } else { hemocube.Clocking.Timestamp }
+        fields.push(Field { name: field.clone(), sql: sql.clone(), kind, clocking })
+        if hidden(doc, f) { continue }
+        let label = word(doc, f, "display_name")
+        c.dimensions.push(hemocube.Dimension {
+            name: field.clone(), sql, kind: kind ?? hemocube.Kind.Text, clocking
+            title: if label.is_empty() { hemocube.words(field) } else { label }
+            about: about(doc, f), synonyms: synonyms(doc, f)
+            key: keys.len() == 1 && keys[0] == field
+        })
+    }
+    // A key that is not a field still has to be known, so links can land on it.
+    if keys.len() == 1 && !c.dimensions.any({ d => d.key }) {
+        let column = resolve(keys[0], fields)
+        c.dimensions.push(hemocube.Dimension { name: keys[0].clone(), sql: column, kind: hemocube.Kind.Int, key: true })
+    }
+    for x in list(doc, at, "metrics") { metric(doc, x, mut c, fields, mut late, mut skipped) }
+    if !c.measures.any({ m => m.name == "count" }) && c.dimension("count") is .None {
+        c.measures.push(hemocube.Measure { name: "count", agg: hemocube.Agg.Count, title: "Number of rows in ${c.title}" })
+    }
+    if name.is_empty() { faults.push("a dataset has no name") }
+    // Links are written with field names; keep the columns they stand for until relationships are read.
+    for f in fields { if f.name != f.sql && c.dimension(f.name) is .None { c.links.push(hemocube.Link { cube: "", column: f.name.clone(), to_column: f.sql.clone() }) } }
+    c
+}
+
+priv fn prefer(doc: yaml.Doc, at: yaml.NodeId, mut c: hemocube.CubeDef) {
+    // `prefer: { Departments: Employees }`: reach Departments through Employees.
+    let next = doc.first_child(at)
+    while next is .Some(k) {
+        let .Some(v) = doc.next_sibling(k) else { return }
+        c.prefer.push(hemocube.Prefer { cube: doc.as_str(k) ?? "", via: doc.as_str(v) ?? "" })
+        next = doc.next_child(at, v)
+    }
+}
+
+priv fn resolve(name: str, fields: Vec<Field>) -> str {
+    for f in fields { if f.name == name { return f.sql.clone() } }
+    name.clone()
+}
+
+priv fn late_of(doc: yaml.Doc, at: yaml.NodeId, cube: str) -> Late {
+    let name = word(doc, at, "name")
+    let label = word(doc, at, "display_name")
+    Late { cube: cube.clone(), name: name.clone(), text: expression(doc, at), title: if label.is_empty() { hemocube.words(name) } else { label }, about: about(doc, at), synonyms: synonyms(doc, at) }
+}
+
+priv fn metric(doc: yaml.Doc, at: yaml.NodeId, mut c: hemocube.CubeDef, fields: Vec<Field>, mut late: Vec<Late>, mut skipped: Vec<str>) {
+    if hidden(doc, at) { return }
+    let l = late_of(doc, at, c.name)
+    if l.text.contains("AGG(") || l.text.contains("METRIC(") { late.push(l); return }
+    let m = try { aggregate(l, fields)? } catch { Unsupported { why } => {
+        skipped.push("${c.name}.${l.name}: $why")
+        return
+    } }
+    c.measures.push(m)
+}
+
+/// `FN(expr)` or `FN(DISTINCT expr)`, with an optional `FILTER (WHERE field = value AND ...)`.
+priv fn aggregate(l: Late, fields: Vec<Field>) -> hemocube.Measure fails { Unsupported } {
+    let t = tokens(l.text)?
+    let refuse = Unsupported { why: "'${l.text.replace("\n", " ")}' is not a sum, count, average, lowest or highest that hemocube can compute" }
+    if t.len() < 3 || t[1].text != "(" { fail refuse }
+    let close = closing(t, 1)?
+    let from: u64 = 2
+    let distinct = t[2].is_word("DISTINCT")
+    if distinct { from = 3 }
+    let agg = match std.text.upper(t[0].text) {
+        "COUNT" => if distinct { hemocube.Agg.CountDistinct } else { hemocube.Agg.Count }
+        "SUM" => hemocube.Agg.Sum
+        "AVG" => hemocube.Agg.Avg
+        "MIN" => hemocube.Agg.Min
+        "MAX" => hemocube.Agg.Max
+        _ => fail refuse
+    }
+    if distinct && agg != hemocube.Agg.CountDistinct { fail refuse }
+    let inside = t.slice(from, close)
+    let star = inside.len() == 1 && inside[0].text == "*"
+    if star && agg != hemocube.Agg.Count { fail refuse }
+    let sql = if star { "" } else { rebuild(inside, fields)? }
+    let field: Option<u64> = if inside.len() == 1 { fields.find_index { f => f.name == inside[0].text } } else { .None }
+    let kind = match agg {
+        .Count => hemocube.Kind.Int
+        .CountDistinct => hemocube.Kind.Int
+        _ => match field { .Some(i) => fields[i].kind ?? hemocube.Kind.Float, .None => hemocube.Kind.Float }
+    }
+    let only: Vec<hemocube.Filter> = []
+    if close + 1 < t.len() {
+        if !(t.len() > close + 4 && t[close + 1].is_word("FILTER") && t[close + 2].text == "(" && t[close + 3].is_word("WHERE") && closing(t, close + 2)? == t.len() - 1) { fail refuse }
+        only = conditions(t.slice(close + 4, t.len() - 1), fields)?
+    }
+    hemocube.Measure {
+        name: l.name.clone(), agg, sql, kind, title: l.title.clone(), about: l.about.clone(), synonyms: l.synonyms.clone(), only
+        clocking: match field { .Some(i) => fields[i].clocking, .None => hemocube.Clocking.Timestamp }
+    }
+}
+
+priv fn conditions(t: Vec<Token>, fields: Vec<Field>) -> Vec<hemocube.Filter> fails { Unsupported } {
+    let out: Vec<hemocube.Filter> = []
+    let at: u64 = 0
+    loop {
+        if at + 3 > t.len() { fail Unsupported { why: "its FILTER is not a list of simple comparisons" } }
+        let op = match t[at + 1].text {
+            "=" => hemocube.Op.Equals
+            "<>" => hemocube.Op.NotEquals
+            "!=" => hemocube.Op.NotEquals
+            ">" => hemocube.Op.Gt
+            ">=" => hemocube.Op.Gte
+            "<" => hemocube.Op.Lt
+            "<=" => hemocube.Op.Lte
+            other => fail Unsupported { why: "its FILTER uses '$other', which is not a simple comparison" }
+        }
+        if !has_field(fields, t[at].text) { fail Unsupported { why: "its FILTER tests '${t[at].text}', which is not a field" } }
+        let v = t[at + 2].clone()
+        let value = match v.sort {
+            .Str => v.text[1..v.text.len() - 1].clone().replace("''", "'")
+            .Number => v.text.clone()
+            .Word => if v.is_word("TRUE") { "true" } else if v.is_word("FALSE") { "false" } else { fail Unsupported { why: "its FILTER compares with '${v.text}', which is not a value" } }
+            .Mark => fail Unsupported { why: "its FILTER is not a list of simple comparisons" }
+        }
+        out.push(hemocube.Filter.Test { member: t[at].text.clone(), op, values: [value] })
+        at += 3
+        if at == t.len() { return out }
+        if !t[at].is_word("AND") { fail Unsupported { why: "its FILTER is joined by '${t[at].text}'; only AND is supported" } }
+        at += 1
+    }
+}
+
+/// `AGG(a) / NULLIF(AGG(b), 0)`, optionally in brackets and times 100.
+priv fn ratio(l: Late, mut cubes: Vec<hemocube.CubeDef>, mut skipped: Vec<str>) {
+    let label = if l.cube.is_empty() { l.name.clone() } else { "${l.cube}.${l.name}" }
+    let t = tokens(l.text) catch { Unsupported { why } => { skipped.push("$label: $why"); return } }
+    let scale: i64 = 1
+    if t.len() > 4 && t[t.len() - 2].text == "*" && t[0].text == "(" {
+        let n = hemocube.int_of(t[t.len() - 1].text) ?? 0
+        let end = closing(t, 0) catch { Unsupported => 0 }
+        if n > 0 && end == t.len() - 3 { scale = n; t = t.slice(1, t.len() - 3) }
+    }
+    let names: Vec<str> = []
+    let shape = ""
+    let i: u64 = 0
+    while i < t.len() {
+        if (t[i].is_word("AGG") || t[i].is_word("METRIC")) && i + 3 < t.len() && t[i + 1].text == "(" && t[i + 3].text == ")" {
+            names.push(t[i + 2].text.clone())
+            shape.push("M")
+            i += 4
+        } else {
+            shape.push(std.text.upper(t[i].text))
+            i += 1
+        }
+    }
+    if names.len() != 2 || (shape != "M/NULLIF(M,0)" && shape != "M/M") {
+        skipped.push("$label: '${l.text.replace("\n", " ")}' is not one measure divided by another")
+        return
+    }
+    let (over_cube, over) = hemocube.split_member(names[0]) ?? (l.cube.clone(), names[0].clone())
+    let (under_cube, under) = hemocube.split_member(names[1]) ?? (l.cube.clone(), names[1].clone())
+    if over_cube != under_cube {
+        skipped.push("$label: it divides measures of two cubes, $over_cube and $under_cube")
+        return
+    }
+    let .Some(ci) = cubes.find_index { c => c.name == over_cube } else {
+        skipped.push("$label: there is no dataset named '$over_cube'")
+        return
+    }
+    for part in [over.clone(), under.clone()] {
+        if cubes[ci].measure(part) is .None {
+            skipped.push("$label: it needs $over_cube.$part, which was not loaded")
+            return
+        }
+    }
+    cubes[ci].measures.push(hemocube.Measure { name: l.name.clone(), agg: hemocube.Agg.Ratio, title: l.title.clone(), about: l.about.clone(), synonyms: l.synonyms.clone(), over, under, scale })
+}
+
+priv fn relationship(doc: yaml.Doc, at: yaml.NodeId, mut cubes: Vec<hemocube.CubeDef>, mut skipped: Vec<str>, mut faults: Vec<str>) {
+    let name = word(doc, at, "name")
+    let from = word(doc, at, "from")
+    let to = word(doc, at, "to")
+    let a = texts(doc, at, "from_columns")
+    let b = texts(doc, at, "to_columns")
+    if word(doc, at, "cardinality") == "OneToMany" {
+        let x = std.mem.replace<str>(mut from, to.clone())
+        to = x
+        let y = std.mem.replace<Vec<str>>(mut a, b.clone())
+        b = y
+    }
+    if a.len() != 1 || b.len() != 1 {
+        skipped.push("$name: links on several columns are not supported")
+        return
+    }
+    let .Some(fi) = cubes.find_index { c => c.name == from } else { faults.push("$name: there is no dataset named '$from'"); return }
+    let .Some(ti) = cubes.find_index { c => c.name == to } else { faults.push("$name: there is no dataset named '$to'"); return }
+    let column = column_for(cubes[fi], a[0])
+    let to_column = column_for(cubes[ti], b[0])
+    cubes[fi].links.push(hemocube.Link { cube: to.clone(), column, to_column })
+}
+
+priv fn column_for(c: hemocube.CubeDef, field: str) -> str {
+    if c.dimension(field) is .Some(d) { return d.sql.clone() }
+    for l in c.links { if l.cube.is_empty() && l.column == field { return l.to_column.clone() } }
+    field.clone()
+}
+
+priv fn has_field(fields: Vec<Field>, name: str) -> bool { fields.any { f => f.name == name } }

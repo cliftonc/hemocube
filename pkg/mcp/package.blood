@@ -1,0 +1,9 @@
+Package {
+    name: "hemocube.mcp"
+    caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

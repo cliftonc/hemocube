@@ -1,0 +1,48 @@
+namespace hemocube.app
+
+const USAGE: str = """
+usage: hemocube MODEL.yaml
+
+Serves an Ossie semantic model to an agent, as an MCP server on stdin and stdout.
+
+  HEMOCUBE_DB      postgres://... or the path of a SQLite file (required)
+  HEMOCUBE_TENANT  whose rows to serve; without it only shared datasets can be read
+  HEMOCUBE_NOW     fixes the date, as an RFC 3339 time, for tests
+"""
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let .Some(url) = std.sys.Env.var("HEMOCUBE_DB") else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        let text = std.sys.Fs.read_text(args[0]) catch { _ => {
+            std.sys.Stdio.eprintln("hemocube: ${args[0]} could not be read")
+            return 1
+        } }
+        let loaded = hemocube.file.load(text) catch { hemocube.file.BadFile { faults } => return refuse(args[0], faults) }
+        for s in loaded.skipped { std.sys.Stdio.eprintln("hemocube: left out $s") }
+        let m = hemocube.Model.new(loaded.cubes.clone()) catch { hemocube.BadModel { faults } => return refuse(args[0], faults) }
+        let today: Option<std.time.Timestamp> = match std.sys.Env.var("HEMOCUBE_NOW") {
+            .None => .None
+            .Some(raw) => {
+                let t = std.time.parse_rfc3339(raw) catch { _ => {
+                    std.sys.Stdio.eprintln("hemocube: HEMOCUBE_NOW is not an RFC 3339 time")
+                    return 2
+                } }
+                .Some(t)
+            }
+        }
+        hemocube.host.serve(m, hemocube.host.Settings { url, tenant: std.sys.Env.var("HEMOCUBE_TENANT") ?? "", today })?
+    }
+}
+
+priv fn refuse(path: str, faults: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for f in faults { std.sys.Stdio.eprintln("hemocube: $path: $f") }
+    1
+}

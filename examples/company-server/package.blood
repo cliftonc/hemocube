@@ -1,0 +1,10 @@
+Package {
+    name: "company.server"
+    entry: "company.server.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    deps: [
+        Dep { name: "company", source: .Workspace, caps: [.Clock] }
+        Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }
+        Dep { name: "hemocube.host", source: .Workspace, caps: [.Clock, .Fs, .Net, .Random, .Stdio] }
+    ]
+}

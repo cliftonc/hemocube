@@ -1,0 +1,7 @@
+Package {
+    name: "hemocube"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

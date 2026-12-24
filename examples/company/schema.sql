@@ -1,0 +1,6 @@
+CREATE TABLE departments (id integer PRIMARY KEY, name text NOT NULL, organisation_id integer NOT NULL, budget real);
+CREATE TABLE employees (id integer PRIMARY KEY, name text NOT NULL, email text, active boolean, department_id integer, organisation_id integer NOT NULL, salary real, created_at timestamp, city text, region text, country text, latitude real, longitude real);
+CREATE TABLE teams (id integer PRIMARY KEY, name text NOT NULL, description text, department_id integer, organisation_id integer NOT NULL, created_at timestamp);
+CREATE TABLE employee_teams (id integer PRIMARY KEY, employee_id integer NOT NULL, team_id integer NOT NULL, role text, joined_at timestamp, organisation_id integer NOT NULL);
+CREATE TABLE productivity (id integer PRIMARY KEY, employee_id integer NOT NULL, department_id integer, date timestamp NOT NULL, lines_of_code integer, pull_requests integer, live_deployments integer, days_off boolean, happiness_index integer, organisation_id integer NOT NULL, created_at timestamp);
+CREATE TABLE pr_events (id integer PRIMARY KEY, pr_number integer NOT NULL, event_type text NOT NULL, employee_id integer NOT NULL, organisation_id integer NOT NULL, timestamp timestamp NOT NULL, created_at timestamp);

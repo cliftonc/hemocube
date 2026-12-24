@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"measures":["Orders.revenue","Orders.buyers"],"dimensions":["Customers.country"],"timeDimensions":[{"dimension":"Orders.orderedAt","dateRange":["2026-11-01","2026-12-31"]}]}}}

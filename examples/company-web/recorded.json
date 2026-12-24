@@ -1,0 +1,572 @@
+{
+ "model": "claude-sonnet-5-6",
+ "date": "2026-12-24",
+ "questions": [
+  {
+   "question": "How many employees do we have?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "How many employees do we have?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.count",
+       "Employees.activeCount"
+      ]
+     }
+    }
+   ],
+   "reply": "We have **100 employees** on record, and **97 of them are active**. The other 3 are marked inactive, so use 97 if you mean current headcount."
+  },
+  {
+   "question": "What's the average salary in each department?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "average salary in each department"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.avgSalary"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ],
+      "order": {
+       "Employees.avgSalary": "desc"
+      }
+     }
+    }
+   ],
+   "reply": "| Department | Average salary (USD per year) |\n|---|---|\n| Engineering | $118,180 |\n| Sales | $103,400 |\n| Marketing | $88,778 |\n| HR | $87,750 |\n\nThese are simple averages (means), rounded to the nearest dollar. I applied no date or other filters."
+  },
+  {
+   "question": "Which department wrote the most code last month, and how much?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "Which department wrote the most code last month, and how much?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Productivity.totalLinesOfCode"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ],
+      "timeDimensions": [
+       {
+        "dimension": "Productivity.date",
+        "dateRange": "last month"
+       }
+      ],
+      "order": {
+       "Productivity.totalLinesOfCode": "desc"
+      }
+     }
+    }
+   ],
+   "reply": "**Engineering** wrote the most code last month, with **201,927 lines**. HR, Marketing and Sales each recorded 0.\n\nThis covers November 1–30, 2026 (UTC), and measures lines of code only."
+  },
+  {
+   "question": "How many pull requests were merged last quarter?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "How many pull requests were merged last quarter?"
+     }
+    },
+    {
+     "tool": "describe",
+     "arguments": {
+      "cube": "PREvents"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "PREvents.uniquePRs",
+       "PREvents.count"
+      ],
+      "filters": [
+       {
+        "member": "PREvents.eventType",
+        "operator": "equals",
+        "values": [
+         "merged"
+        ]
+       }
+      ],
+      "timeDimensions": [
+       {
+        "dimension": "PREvents.timestamp",
+        "dateRange": "last quarter"
+       }
+      ]
+     }
+    }
+   ],
+   "reply": "**665 pull requests were merged last quarter**, from 1 July to 30 September 2026 (UTC).\n\nThis counts distinct pull request numbers with a \"merged\" event. The number of merge events is also 665."
+  },
+  {
+   "question": "how many employes work in enginering?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "how many employees work in engineering?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.count",
+       "Employees.activeCount"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ]
+     }
+    }
+   ],
+   "reply": "**49 people currently work in Engineering.** There are 50 employee records in the department, and one of them is marked as no longer working here."
+  },
+  {
+   "question": "How many different people are on at least one team? And how big is the biggest team?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "How many different people are on at least one team? And how big is the biggest team?"
+     }
+    },
+    {
+     "tool": "describe",
+     "arguments": {
+      "cube": "EmployeeTeams"
+     }
+    },
+    {
+     "tool": "describe",
+     "arguments": {
+      "cube": "Employees"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "EmployeeTeams.uniqueEmployees",
+       "EmployeeTeams.count"
+      ],
+      "dimensions": [
+       "Employees.isActive"
+      ]
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "EmployeeTeams.uniqueEmployees",
+       "EmployeeTeams.count"
+      ],
+      "dimensions": [
+       "Teams.id",
+       "Teams.name",
+       "Employees.isActive"
+      ],
+      "order": {
+       "EmployeeTeams.uniqueEmployees": "desc"
+      },
+      "limit": 1000
+     }
+    }
+   ],
+   "reply": "**100 different people** are on at least one team, and the biggest team is **Frontend, with 15 people**.\n\n- **Former employees:** 3 of the 100 no longer work here but are still listed on a team. Counting only current employees, it's **97**.\n- **Team sizes:** Frontend is still the biggest either way, followed by Platform with 13 and SMB with 11.\n- **Multiple teams:** there are 120 team memberships in total, so some people are on more than one team. That's why adding up the team sizes gives more than 100."
+  },
+  {
+   "question": "What is the total salary of the people on the Frontend team?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "total salary of people on the Frontend team"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.totalSalary"
+      ],
+      "filters": [
+       {
+        "member": "Teams.name",
+        "operator": "contains",
+        "values": [
+         "Frontend"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "EmployeeTeams.count"
+      ],
+      "dimensions": [
+       "Teams.name",
+       "Employees.id",
+       "Employees.name",
+       "Employees.salary",
+       "EmployeeTeams.role"
+      ],
+      "filters": [
+       {
+        "member": "Teams.name",
+        "operator": "contains",
+        "values": [
+         "Frontend"
+        ]
+       }
+      ],
+      "limit": 1000
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.totalSalary"
+      ],
+      "filters": [
+       {
+        "member": "Employees.id",
+        "operator": "equals",
+        "values": [
+         1,
+         5,
+         7,
+         11,
+         14,
+         18,
+         20,
+         23,
+         32,
+         34,
+         36,
+         37,
+         38,
+         49,
+         50
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "reply": "The **Frontend team's salaries total $1,761,000 per year**, across 15 people.\n\n| Role on team | People | Salary total |\n|---|---|---|\n| Lead | 5 | $790,000 |\n| Member | 7 | $576,000 |\n| Contributor | 3 | $295,000 |\n| **Total** | **15** | **$1,761,000** |\n\nThis counts each person's full salary. People can be on several teams, and it isn't split by how much time they give Frontend. So adding up team totals made this way could count some people more than once."
+  },
+  {
+   "question": "What was our revenue last year?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "What was our revenue last year?"
+     }
+    },
+    {
+     "tool": "discover",
+     "arguments": {}
+    }
+   ],
+   "reply": "I can't tell you last year's revenue (2025, since today is 24 December 2026) because this data doesn't include it. I checked the full list of datasets, and none covers revenue, sales or income:\n\n- Departments and their budgets\n- Employees, including pay\n- Teams and team membership\n- Daily productivity (lines of code, pull requests, deployments, happiness)\n- Pull request events\n\nBudgets and pay describe money allocated or paid to staff, so I wouldn't use them as a stand-in for revenue.\n\nYour finance or accounting system, or whoever manages it, should have the figure. If it would help, I can pull department budgets or pay totals instead."
+  },
+  {
+   "question": "What share of our staff is still active?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "What share of our staff is still active?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.activePercentage",
+       "Employees.activeCount",
+       "Employees.count"
+      ]
+     }
+    }
+   ],
+   "reply": "**97% of staff are still active**: 97 of the 100 employees on record. The other 3 are marked as no longer working here."
+  },
+  {
+   "question": "Which three countries have the most people?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "Which three countries have the most people?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.count",
+       "Employees.activeCount"
+      ],
+      "dimensions": [
+       "Employees.country"
+      ],
+      "order": {
+       "Employees.activeCount": "desc"
+      }
+     }
+    }
+   ],
+   "reply": "The three countries with the most employees are:\n\n| Rank | Country | Active employees | All employee records |\n|---|---|---|---|\n| 1 | USA | 62 | 65 |\n| 2 | UK | 14 | 14 |\n| 3 | India | 5 | 5 |\n\nI took \"people\" to mean employees in your company data, not national populations. The ranking is the same whether or not you include the 3 inactive records, all in the USA. India is only one ahead of Australia, Ireland and Japan, which have 4 each."
+  },
+  {
+   "question": "How happy was each department on average this year?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "How happy was each department on average this year?"
+     }
+    },
+    {
+     "tool": "describe",
+     "arguments": {
+      "cube": "Productivity"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Productivity.avgHappinessIndex",
+       "Productivity.count"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ],
+      "timeDimensions": [
+       {
+        "dimension": "Productivity.date",
+        "dateRange": "this year"
+       }
+      ],
+      "order": {
+       "Productivity.avgHappinessIndex": "desc"
+      }
+     }
+    }
+   ],
+   "reply": "**Engineering was the happiest department this year, averaging 8.2 out of 10.** The other three were close together, at about 6.5 to 6.6.\n\n| Department | Average happiness (1–10) | Employee-day records |\n|---|---|---|\n| Engineering | 8.15 | 17,900 |\n| HR | 6.60 | 4,296 |\n| Marketing | 6.51 | 6,444 |\n| Sales | 6.51 | 7,160 |\n\n- **Dates:** the query covers 1 January to 31 December 2026 (UTC). Today is 24 December, so this is the year to date rather than the full year.\n- **How it's averaged:** each figure is the mean of daily records, one per employee per day, including any days off. I can rerun it for working days only, or split it by month to see whether Engineering's lead held all year."
+  },
+  {
+   "question": "Show lines of code per month for the third quarter of 2026.",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "lines of code per month for the third quarter of 2026"
+     }
+    },
+    {
+     "tool": "describe",
+     "arguments": {
+      "cube": "Productivity"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Productivity.totalLinesOfCode"
+      ],
+      "timeDimensions": [
+       {
+        "dimension": "Productivity.date",
+        "granularity": "month",
+        "dateRange": [
+         "2026-07-01",
+         "2026-09-30"
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "reply": "**Lines of code, Q3 2026**\n\n| Month | Lines of code | Change from previous month |\n|---|---:|---:|\n| July | 199,069 | n/a |\n| August | 182,544 | −8.3% |\n| September | 225,983 | +23.8% |\n| **Q3 total** | **607,596** | |\n\nThese are totals across all employees for 1 July to 30 September 2026 (UTC). The monthly totals don't adjust for the number of working days. I can show lines of code per working day, or split these by department, if that would help."
+  },
+  {
+   "question": "Who leads the Platform team?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "Who leads the Platform team?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "dimensions": [
+       "Teams.name",
+       "Departments.name",
+       "Employees.name",
+       "EmployeeTeams.role"
+      ],
+      "measures": [
+       "EmployeeTeams.count"
+      ],
+      "filters": [
+       {
+        "member": "Teams.name",
+        "operator": "contains",
+        "values": [
+         "Platform"
+        ]
+       },
+       {
+        "member": "EmployeeTeams.role",
+        "operator": "equals",
+        "values": [
+         "lead"
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "reply": "The Platform team has two leads: **Isabella Martinez** and **Michael Martin**, both in the Engineering department."
+  },
+  {
+   "question": "Compare headcount and budget by department.",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "Compare headcount and budget by department."
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Employees.count",
+       "Employees.activeCount",
+       "Employees.totalSalary"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ]
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Departments.totalBudget"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ],
+      "order": {
+       "Departments.totalBudget": "desc"
+      }
+     }
+    }
+   ],
+   "reply": "Engineering has half the people but about 42% of the budget, so it gets the least budget per head.\n\n| Department | Headcount | Active | Share of headcount | Budget (USD) | Share of budget | Budget per head | Total salary (USD/year) |\n|---|---|---|---|---|---|---|---|\n| Engineering | 50 | 49 | 50% | 500,000 | 41.7% | 10,000 | 5,909,000 |\n| Sales | 20 | 19 | 20% | 300,000 | 25.0% | 15,000 | 2,068,000 |\n| Marketing | 18 | 17 | 18% | 250,000 | 20.8% | 13,889 | 1,598,000 |\n| HR | 12 | 12 | 12% | 150,000 | 12.5% | 12,500 | 1,053,000 |\n| **Total** | **100** | **97** | **100%** | **1,200,000** | **100%** | **12,000** | **10,628,000** |\n\n**Check what \"budget\" covers before relying on it.** Salaries are about 9 times the budget overall, and nearly 12 times in Engineering. The budget therefore probably excludes payroll, or covers a shorter or different period, or is out of date. The data I saw doesn't say which, so don't read this as departments overspending.\n\nHeadcount and salary include inactive employees. I applied no date filter. Shares and budget per head are my own calculations from the query results."
+  },
+  {
+   "question": "How many teams don't belong to any department?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "How many teams don't belong to any department?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "measures": [
+       "Teams.count"
+      ],
+      "dimensions": [
+       "Departments.name"
+      ]
+     }
+    }
+   ],
+   "reply": "**2 teams** don't belong to any department. The other 15 are split across Engineering (7), Marketing (3), Sales (3) and HR (2), for 17 teams in total."
+  },
+  {
+   "question": "Which teams have no members?",
+   "calls": [
+    {
+     "tool": "discover",
+     "arguments": {
+      "question": "Which teams have no members?"
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "dimensions": [
+       "Teams.id",
+       "Teams.name"
+      ],
+      "measures": [
+       "Teams.count"
+      ],
+      "limit": 1000
+     }
+    },
+    {
+     "tool": "query",
+     "arguments": {
+      "dimensions": [
+       "Teams.id",
+       "Teams.name"
+      ],
+      "measures": [
+       "EmployeeTeams.count"
+      ],
+      "limit": 1000
+     }
+    }
+   ],
+   "reply": "**Security** is the only team with no members. The other 16 of your 17 teams each have at least one.\n\nI found it by comparing the full team list with the teams that have membership records. No date filter was applied."
+  }
+ ]
+}

@@ -1,0 +1,161 @@
+//! What each filter operator means, following drizzle-cube.
+namespace hemocube
+
+/// Why this test cannot apply to a member of kind `d.kind`, or `.None` if it can.
+pub fn test_fault(d: Dimension, op: Op, values: Vec<str>) -> Option<str> {
+    let name = op.name()
+    let n = values.len()
+    let dates = op == Op.InDateRange || op == Op.NotInDateRange || op == Op.BeforeDate || op == Op.AfterDate
+    let text = op == Op.Contains || op == Op.NotContains || op == Op.StartsWith || op == Op.EndsWith
+    let sized = op == Op.Gt || op == Op.Gte || op == Op.Lt || op == Op.Lte || op == Op.Between || op == Op.NotBetween
+    if op == Op.Set || op == Op.NotSet { return if n == 0 { .None } else { .Some("$name takes no values") } }
+    if dates && d.kind != Kind.Time { return .Some("$name works on times, and ${d.name} is ${kind_word(d.kind)}") }
+    if text && d.kind != Kind.Text { return .Some("$name works on text, and ${d.name} is ${kind_word(d.kind)}") }
+    if sized && (d.kind == Kind.Text || d.kind == Kind.Bool) { return .Some("$name works on numbers and times, and ${d.name} is ${kind_word(d.kind)}") }
+    if n == 0 { return .Some("$name needs a value") }
+    let pair = op == Op.Between || op == Op.NotBetween
+    if pair && n != 2 { return .Some("$name needs two values, the lowest and the highest") }
+    let ranged = op == Op.InDateRange || op == Op.NotInDateRange
+    if ranged && n > 2 { return .Some("$name takes a phrase such as \"last month\", or a first and last date") }
+    let single = op == Op.BeforeDate || op == Op.AfterDate || (sized && !pair)
+    if single && n != 1 { return .Some("$name takes one value") }
+    if d.kind == Kind.Time {
+        let epoch = std.time.Timestamp { ns: 0 }
+        let whole = ranged || pair
+        let ok = if whole { span_of(values, epoch) is .Some { .. } } else { !values.any({ v => span_of([v.clone()], epoch) is .None }) }
+        if !ok { return .Some("'${std.text.join(values, "' to '")}' is not a date range; use YYYY-MM-DD dates in order, or $RELATIVE_DATES") }
+        return .None
+    }
+    for v in values {
+        if typed(v, d.kind) is .None { return .Some("'$v' is not ${kind_word(d.kind)}, which ${d.name} is") }
+    }
+    .None
+}
+
+pub fn kind_word(k: Kind) -> str {
+    match k { .Text => "text", .Int => "a number", .Float => "a number", .Decimal => "a number", .Bool => "true or false", .Time => "a time" }
+}
+
+priv fn typed(raw: str, k: Kind) -> Option<sql.Val> {
+    let s = raw.trim()
+    match k {
+        .Text => .Some(sql.Val.Text(raw.clone()))
+        .Bool => match s { "true" => .Some(sql.Val.Bool(true)), "1" => .Some(sql.Val.Bool(true)), "false" => .Some(sql.Val.Bool(false)), "0" => .Some(sql.Val.Bool(false)), _ => .None }
+        .Time => .None
+        _ => {
+            if int_of(s) is .Some(n) { return .Some(sql.Val.Int(n)) }
+            let f = std.num.parse_f64(s) catch { std.Malformed => return .None }
+            // "nan" and "inf" parse, but no column should be compared with them.
+            if f != f || f - f != 0.0 { return .None }
+            .Some(if k == Kind.Decimal { sql.Val.Text(s) } else { sql.Val.Real(f) })
+        }
+    }
+}
+
+priv fn push_typed(mut b: sql.QueryBuilder, raw: str, k: Kind) {
+    match typed(raw, k) {
+        .Some(v) => if k == Kind.Decimal {
+            b.lit("CAST(")
+            b.push_val(v)
+            b.lit(" AS NUMERIC)")
+        } else { b.push_val(v) }
+        .None => b.record_error(sql.Error.Usage)
+    }
+}
+
+/// SQL for one test. The test has already passed `test_fault`.
+pub fn test_sql(d: sql.Dialect, dim: Dimension, col: sql.Query, op: Op, values: Vec<str>, now: std.time.Timestamp) -> sql.Query {
+    if op == Op.Set { return after(col, " IS NOT NULL") }
+    if op == Op.NotSet { return after(col, " IS NULL") }
+    if dim.kind == Kind.Time { return time_sql(d, dim.clocking, col, op, values, now) }
+    match op {
+        .Equals => listed(col, values, dim.kind, false)
+        .NotEquals => listed(col, values, dim.kind, true)
+        .Contains => sql.or_all([like(d, col, "%${escaped(v)}%", false) for v in values])
+        .NotContains => sql.and_all([like(d, col, "%${escaped(v)}%", true) for v in values])
+        .StartsWith => sql.or_all([like(d, col, "${escaped(v)}%", false) for v in values])
+        .EndsWith => sql.or_all([like(d, col, "%${escaped(v)}", false) for v in values])
+        .Gt => compared(col, ">", values[0], dim.kind)
+        .Gte => compared(col, ">=", values[0], dim.kind)
+        .Lt => compared(col, "<", values[0], dim.kind)
+        .Lte => compared(col, "<=", values[0], dim.kind)
+        .Between => sql.and_all([compared(col, ">=", values[0], dim.kind), compared(col, "<=", values[1], dim.kind)])
+        .NotBetween => sql.or_all([compared(col, "<", values[0], dim.kind), compared(col, ">", values[1], dim.kind)])
+        _ => broken()
+    }
+}
+
+priv fn broken() -> sql.Query {
+    let b = sql.begin(0, 0)
+    b.record_error(sql.Error.Usage)
+    b.finish()
+}
+
+priv fn after(col: sql.Query, tail: str) -> sql.Query {
+    let b = sql.begin(1, 32)
+    b.push_query(col)
+    b.lit(tail)
+    b.finish()
+}
+
+priv fn listed(col: sql.Query, values: Vec<str>, k: Kind, negated: bool) -> sql.Query {
+    let b = sql.begin(values.len(), 32)
+    b.push_query(col)
+    if values.len() == 1 {
+        b.lit(if negated { " <> " } else { " = " })
+        push_typed(mut b, values[0], k)
+        return b.finish()
+    }
+    b.lit(if negated { " NOT IN (" } else { " IN (" })
+    for i in 0..values.len() {
+        if i > 0 { b.lit(", ") }
+        push_typed(mut b, values[i], k)
+    }
+    b.lit(")")
+    b.finish()
+}
+
+priv fn compared(col: sql.Query, op: str, value: str, k: Kind) -> sql.Query {
+    let b = sql.begin(2, 8)
+    b.push_query(col)
+    b.lit(" $op ")
+    push_typed(mut b, value, k)
+    b.finish()
+}
+
+priv fn escaped(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
+
+priv fn time_sql(d: sql.Dialect, how: Clocking, col: sql.Query, op: Op, values: Vec<str>, now: std.time.Timestamp) -> sql.Query {
+    if op == Op.Equals || op == Op.NotEquals {
+        let parts: Vec<sql.Query> = []
+        for v in values {
+            let .Some(s) = span_of([v.clone()], now) else { return broken() }
+            parts.push(within(d, how, col, s, op == Op.NotEquals))
+        }
+        return if op == Op.Equals { sql.or_all(parts) } else { sql.and_all(parts) }
+    }
+    let .Some(s) = span_of(values, now) else { return broken() }
+    let past = if s.open { ">=" } else { ">" }
+    let upto = if s.open { "<" } else { "<=" }
+    match op {
+        .InDateRange => within(d, how, col, s, false)
+        .Between => within(d, how, col, s, false)
+        .NotInDateRange => within(d, how, col, s, true)
+        .NotBetween => within(d, how, col, s, true)
+        .BeforeDate => compare_time(d, col, how, "<", s.start)
+        .Lt => compare_time(d, col, how, "<", s.start)
+        .Gte => compare_time(d, col, how, ">=", s.start)
+        .AfterDate => compare_time(d, col, how, past, s.stop)
+        .Gt => compare_time(d, col, how, past, s.stop)
+        .Lte => compare_time(d, col, how, upto, s.stop)
+        _ => broken()
+    }
+}
+
+pub fn within(d: sql.Dialect, how: Clocking, col: sql.Query, s: Span, outside: bool) -> sql.Query {
+    if outside {
+        sql.or_all([compare_time(d, col, how, "<", s.start), compare_time(d, col, how, if s.open { ">=" } else { ">" }, s.stop)])
+    } else {
+        sql.and_all([compare_time(d, col, how, ">=", s.start), compare_time(d, col, how, if s.open { "<" } else { "<=" }, s.stop)])
+    }
+}

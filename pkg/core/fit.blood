@@ -1,0 +1,44 @@
+//! Compares a model with the live database before anyone asks a question.
+namespace hemocube
+
+/// Every table, column and expression of the model that the database refuses. Reads no rows.
+pub fn Model.faults_in(m: Model, scope: Scope) -> Vec<str> needs { sql.Db } {
+    let out: Vec<str> = []
+    let d = sql.Db.dialect()
+    let epoch = std.time.Timestamp { ns: 0 }
+    for c in m.cubes() {
+        if !runs(c, sql.frag("1"), .None, d) { out.push("${c.name}: there is no table ${c.table}, or it cannot be read"); continue }
+        if scoped(c, "b", scope) is .Some(x) {
+            if !runs(c, sql.frag("1"), .Some(x), d) { out.push("${c.name}: the tenant column ${c.tenant} is missing, or holds another type than the tenant given") }
+        }
+        // One query for the lot; only a failure is worth narrowing down.
+        let parts: Vec<(str, sql.Query)> = []
+        for x in c.dimensions {
+            let col = expression(x.sql, "b")
+            parts.push((x.name.clone(), if x.kind == Kind.Time { full_time(d, col, x.clocking) } else { col }))
+        }
+        for l in c.links { parts.push(("link to ${l.cube}", expression(l.column, "b"))) }
+        let totals: Vec<(str, sql.Query)> = [(x.name.clone(), aggregate(m, c.name, x, d, epoch)) for x in c.measures if x.agg != Agg.Ratio]
+        for group in [parts, totals] {
+            if group.is_empty() || runs(c, sql.join_queries([q.clone() for (_, q) in group], ", "), .None, d) { continue }
+            for (name, q) in group { if !runs(c, q, .None, d) { out.push("${c.name}.$name: the database cannot compute it; check the column's name and type") } }
+        }
+    }
+    out
+}
+
+priv fn runs(c: CubeDef, what: sql.Query, only: Option<sql.Query>, d: sql.Dialect) -> bool needs { sql.Db } {
+    let b = sql.begin(8, 256)
+    b.lit("SELECT ")
+    b.push_query(what)
+    b.lit(" FROM ")
+    b.push_ident(c.table)
+    b.lit(" AS b WHERE 1 = 0")
+    if only is .Some(x) {
+        b.lit(" AND ")
+        b.push_query(x)
+    }
+    let .Ok((text, params)) = try b.finish().build(d) else { return false }
+    // Any refusal means the column or its type is wrong; `serve` has already checked the connection.
+    provide { sql.ReadOnly } { (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, text, params, 0)).is_ok() }
+}

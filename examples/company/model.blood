@@ -1,0 +1,129 @@
+//! The drizzle-cube dev site's cubes, as Blood structs.
+namespace company
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "departments", tenant: "organisation_id", title: "Departments", about: "Departments and their budgets", synonyms: "department, business unit")
+pub struct Departments {
+    @hemocube.Cube(key: true, title: "Department ID")
+    pub id: i64
+    @hemocube.Cube(title: "Department name", values: "Engineering, Marketing, Sales, HR")
+    pub name: str
+    @hemocube.Cube(title: "Budget", sum: "totalBudget", avg: "avgBudget", unit: "USD")
+    pub budget: Option<f64>
+}
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "employees", tenant: "organisation_id", title: "Employees", about: "People, their pay and where they work", synonyms: "staff, people, headcount")
+pub struct Employees {
+    @hemocube.Cube(key: true, title: "Employee ID")
+    pub id: i64
+    @hemocube.Cube(title: "Employee name")
+    pub name: str
+    pub email: Option<str>
+    @hemocube.Cube(name: "isActive", title: "Active", about: "Whether the person still works here")
+    pub active: Option<bool>
+    @hemocube.Cube(references: "Departments", hidden: true)
+    pub department_id: Option<i64>
+    @hemocube.Cube(title: "Salary", sum: "totalSalary", avg: "avgSalary", min: "lowestSalary", max: "highestSalary", unit: "USD per year", synonyms: "pay, compensation, wage")
+    pub salary: Option<f64>
+    pub city: Option<str>
+    @hemocube.Cube(name: "region", column: "region", title: "State or region")
+    pub area: Option<str>
+    @hemocube.Cube(values: "Australia, Germany, India, Ireland, Japan, Singapore, UK, USA")
+    pub country: Option<str>
+    @hemocube.Cube(title: "Hire date", time: "timestamp", synonyms: "joined, started")
+    pub created_at: Option<str>
+}
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "productivity", tenant: "organisation_id", title: "Productivity", about: "One row per employee per day: lines of code, pull requests, deployments and happiness")
+pub struct Productivity {
+    @hemocube.Cube(key: true, hidden: false, title: "Record ID")
+    pub id: i64
+    @hemocube.Cube(references: "Employees", hidden: true)
+    pub employee_id: i64
+    @hemocube.Cube(references: "Departments", hidden: true)
+    pub department_id: Option<i64>
+    @hemocube.Cube(title: "Day", time: "timestamp")
+    pub date: str
+    @hemocube.Cube(title: "Lines of code", sum: "totalLinesOfCode", avg: "avgLinesOfCode", synonyms: "LOC, code output")
+    pub lines_of_code: Option<i64>
+    @hemocube.Cube(title: "Pull requests", sum: "totalPullRequests", avg: "avgPullRequests", synonyms: "PRs, merge requests")
+    pub pull_requests: Option<i64>
+    @hemocube.Cube(title: "Deployments", sum: "totalDeployments", avg: "avgDeployments", synonyms: "releases")
+    pub live_deployments: Option<i64>
+    @hemocube.Cube(name: "isDayOff", title: "Day off")
+    pub days_off: Option<bool>
+    @hemocube.Cube(title: "Happiness", avg: "avgHappinessIndex", min: "lowestHappiness", max: "highestHappiness", unit: "1 to 10")
+    pub happiness_index: Option<i64>
+}
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "pr_events", tenant: "organisation_id", title: "Pull request events", about: "Each step in the life of a pull request: created, reviewed, approved, merged or closed")
+pub struct PREvents {
+    @hemocube.Cube(key: true, title: "Event ID")
+    pub id: i64
+    @hemocube.Cube(title: "Pull request number", distinct: "uniquePRs")
+    pub pr_number: i64
+    @hemocube.Cube(title: "Event type", values: "created, review_requested, reviewed, changes_requested, approved, merged, closed")
+    pub event_type: str
+    @hemocube.Cube(references: "Employees", distinct: "uniqueActors", hidden: true)
+    pub employee_id: i64
+    @hemocube.Cube(title: "Event time", time: "timestamp")
+    pub timestamp: str
+}
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "teams", tenant: "organisation_id", title: "Teams", about: "Teams and the department each belongs to")
+pub struct Teams {
+    @hemocube.Cube(key: true, title: "Team ID")
+    pub id: i64
+    @hemocube.Cube(title: "Team name")
+    pub name: str
+    pub description: Option<str>
+    @hemocube.Cube(references: "Departments", hidden: true)
+    pub department_id: Option<i64>
+}
+
+@derive(hemocube.Cube)
+@hemocube.Cube(table: "employee_teams", tenant: "organisation_id", title: "Team membership", about: "Who is on which team, and their role. A person can be on several teams", synonyms: "team size, members")
+pub struct EmployeeTeams {
+    @hemocube.Cube(key: true, title: "Membership ID")
+    pub id: i64
+    @hemocube.Cube(references: "Employees", distinct: "uniqueEmployees", hidden: true)
+    pub employee_id: i64
+    @hemocube.Cube(references: "Teams", distinct: "uniqueTeams", hidden: true)
+    pub team_id: i64
+    @hemocube.Cube(title: "Team role", values: "lead, member, contributor")
+    pub role: Option<str>
+    @hemocube.Cube(title: "Joined team", time: "timestamp")
+    pub joined_at: Option<str>
+}
+
+pub fn cubes() -> Vec<hemocube.CubeDef> {
+    [
+        hemocube.Cube.cube<Departments>()
+        hemocube.Cube.cube<Employees>()
+            .answering(["How many employees do we have?", "What is the average salary by department?"])
+            .with_measure(hemocube.Measure { name: "activeCount", agg: .Count, title: "Active employees", only: [hemocube.where_is("isActive", "true")] })
+            .with_measure(hemocube.Measure { name: "activePercentage", agg: .Ratio, title: "Active share", about: "Share of employees who are active", unit: "%", over: "activeCount", under: "count", scale: 100 })
+        hemocube.Cube.cube<Productivity>()
+            .answering(["How many lines of code did we write last month?", "Which department deploys most often?"])
+            .preferring("Departments", "Departments")
+            .with_dimension(hemocube.Dimension {
+                name: "happinessLevel", title: "Happiness level", values: ["High", "Medium", "Low"]
+                sql: "CASE WHEN {happiness_index} >= 8 THEN 'High' WHEN {happiness_index} >= 6 THEN 'Medium' ELSE 'Low' END"
+            })
+            .with_measure(hemocube.Measure { name: "workingDaysCount", agg: .Count, title: "Working days", only: [hemocube.where_is("isDayOff", "false")] })
+            .with_measure(hemocube.Measure { name: "daysOffCount", agg: .Count, title: "Days off", only: [hemocube.where_is("isDayOff", "true")] })
+            .with_measure(hemocube.Measure { name: "avgCodePerWorkday", agg: .Ratio, title: "Lines of code per working day", over: "totalLinesOfCode", under: "workingDaysCount" })
+            .with_measure(hemocube.Measure { name: "productivityScore", agg: .Avg, kind: .Float, title: "Productivity score", about: "Lines of code, plus 50 per pull request and 100 per deployment, averaged per day", sql: "{lines_of_code} + {pull_requests} * 50 + {live_deployments} * 100" })
+        hemocube.Cube.cube<PREvents>()
+            .answering(["How many pull requests were merged last quarter?"])
+        hemocube.Cube.cube<Teams>()
+        hemocube.Cube.cube<EmployeeTeams>()
+            .answering(["How big is each team?", "Who leads each team?"])
+            .preferring("Departments", "Employees")
+            .with_measure(hemocube.Measure { name: "leadCount", agg: .Count, title: "Team leads", only: [hemocube.where_is("role", "lead")] })
+    ]
+}

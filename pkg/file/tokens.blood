@@ -1,0 +1,109 @@
+//! A small reader for the portable SQL in Ossie expressions. Anything it does not know is refused.
+namespace hemocube.file
+
+pub struct Unsupported { pub why: str }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Sort { Word, Number, Str, Mark }
+
+@derive(std.Show)
+pub struct Token { pub text: str, pub sort: Sort }
+
+pub fn Token.is_word(t: Token, w: str) -> bool { t.sort == Sort.Word && std.text.upper(t.text) == w }
+
+const KEYWORDS: str = " CASE WHEN THEN ELSE END AND OR NOT NULL IS IN LIKE BETWEEN TRUE FALSE "
+const FUNCTIONS: str = " COALESCE NULLIF LOWER UPPER ABS "
+
+priv fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Words may be dotted. Quoted names lose their quotes when they are plain.
+priv fn tokens(s: str) -> Vec<Token> fails { Unsupported } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' { i += 1; continue }
+        let start = i
+        if letter(b) {
+            while i < s.len() && (letter(s.byte(i)) || digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+            out.push(Token { text: s[start..i].clone(), sort: Sort.Word })
+        } else if digit(b) {
+            while i < s.len() && (digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+            out.push(Token { text: s[start..i].clone(), sort: Sort.Number })
+        } else if b == '\'' {
+            i += 1
+            loop {
+                if i >= s.len() { fail Unsupported { why: "a quoted value is never closed" } }
+                if s.byte(i) == '\'' {
+                    if i + 1 < s.len() && s.byte(i + 1) == '\'' { i += 2; continue }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            out.push(Token { text: s[start..i].clone(), sort: Sort.Str })
+        } else if b == '"' {
+            let end = s.find_from("\"", i + 1) catch { _ => fail Unsupported { why: "a quoted name is never closed" } }
+            out.push(Token { text: s[i + 1..end].clone(), sort: Sort.Word })
+            i = end + 1
+        } else {
+            let two = if i + 1 < s.len() && s.byte(i + 1) < 128 && b < 128 { s[i..i + 2].clone() } else { "" }
+            if two == "--" || two == "/*" { fail Unsupported { why: "it contains a comment" } }
+            if two == "<>" || two == "!=" || two == ">=" || two == "<=" { out.push(Token { text: two, sort: Sort.Mark }); i += 2; continue }
+            if !(b == '(' || b == ')' || b == '+' || b == '-' || b == '*' || b == '/' || b == '=' || b == '<' || b == '>' || b == ',') {
+                fail Unsupported { why: "it contains a character that portable SQL does not use" }
+            }
+            out.push(Token { text: s[i..i + 1].clone(), sort: Sort.Mark })
+            i += 1
+        }
+    }
+    if out.is_empty() { fail Unsupported { why: "it has no portable sql expression" } }
+    out
+}
+
+/// The bracket that closes the one at `open`.
+priv fn closing(t: Vec<Token>, open: u64) -> u64 fails { Unsupported } {
+    let depth: i64 = 0
+    for i in open..t.len() {
+        if t[i].sort != Sort.Mark { continue }
+        if t[i].text == "(" { depth += 1 }
+        if t[i].text == ")" { depth -= 1; if depth == 0 { return i } }
+    }
+    fail Unsupported { why: "its brackets do not match" }
+}
+
+priv fn translate(s: str, fields: Vec<Field>) -> str fails { Unsupported } { rebuild(tokens(s)?, fields)? }
+
+/// The expression with each column in braces, and each field replaced by what it stands for.
+priv fn rebuild(t: Vec<Token>, fields: Vec<Field>) -> str fails { Unsupported } {
+    if t.is_empty() { fail Unsupported { why: "it is empty" } }
+    if t.len() == 1 && t[0].sort == Sort.Word { return column(t[0].text, fields)? }
+    let out: Vec<str> = []
+    for i in 0..t.len() {
+        if t[i].sort != Sort.Word { out.push(t[i].text.clone()); continue }
+        let up = std.text.upper(t[i].text)
+        if KEYWORDS.contains(" $up ") { out.push(up); continue }
+        if i + 1 < t.len() && t[i + 1].text == "(" {
+            if !FUNCTIONS.contains(" $up ") { fail Unsupported { why: "it calls $up, which hemocube does not translate" } }
+            out.push(up)
+            continue
+        }
+        let c = column(t[i].text, fields)?
+        out.push(if c.contains("{") { "($c)" } else { "{$c}" })
+    }
+    std.text.join(out, " ")
+}
+
+/// `source.x` is always the table's own column; a bare name is a field if there is one.
+priv fn column(name: str, fields: Vec<Field>) -> str fails { Unsupported } {
+    if name.starts_with("source.") { return plain_name(name[7..name.len()].clone())? }
+    for f in fields { if f.name == name { return f.sql.clone() } }
+    plain_name(name)?
+}
+
+priv fn plain_name(s: str) -> str fails { Unsupported } {
+    if s.is_empty() || !letter(s.byte(0)) { fail Unsupported { why: "'$s' is not a plain column name" } }
+    for i in 0..s.len() { if !letter(s.byte(i)) && !digit(s.byte(i)) { fail Unsupported { why: "'$s' is not a plain column name" } } }
+    s.clone()
+}

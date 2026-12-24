@@ -1,0 +1,257 @@
+//! `@derive(hemocube.Cube)`: a struct that mirrors a table becomes a cube.
+namespace hemocube
+
+/// Attributes for the struct and for its fields. Lists are comma separated.
+pub struct Attrs {
+    /// Struct: the table. Defaults to the struct's name in snake case.
+    pub table: str = "",
+    /// Struct: the tenant column.
+    pub tenant: str = "",
+    /// Struct: every tenant may read every row.
+    pub shared: bool = false,
+    pub title: str = "",
+    pub about: str = "",
+    pub synonyms: str = "",
+    /// Field: the values it can take.
+    pub values: str = "",
+    /// The name agents use. Defaults to the struct's name, or the field's name in camel case.
+    pub name: str = "",
+    /// Field: the column. Defaults to the field's name.
+    pub column: str = "",
+    pub key: bool = false,
+    /// Field: the cube whose key this column holds.
+    pub references: str = "",
+    /// Field: "timestamp", "timestamptz", "text", "unix" or "unix_ms".
+    pub time: str = "",
+    /// Field: exact decimal text.
+    pub decimal: bool = false,
+    /// Field: add up, average and so on, under this measure name.
+    pub sum: str = "",
+    pub avg: str = "",
+    pub min: str = "",
+    pub max: str = "",
+    pub distinct: str = "",
+    pub unit: str = "",
+    /// Field: usable in measures and links, but never shown to an agent.
+    pub hidden: bool = false,
+}
+
+/// What the derive read from one field.
+pub struct FieldDef {
+    pub field: str,
+    pub kind: str,
+    pub name: str,
+    pub column: str,
+    pub title: str,
+    pub about: str,
+    pub synonyms: str,
+    pub values: str,
+    pub key: bool,
+    pub references: str,
+    pub time: str,
+    pub sum: str,
+    pub avg: str,
+    pub min: str,
+    pub max: str,
+    pub distinct: str,
+    pub unit: str,
+    pub hidden: bool,
+}
+
+pub fn derive_cube(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { fields, .. } = info.shape else { fail refused("", "a cube is a struct") }
+    let attrs = std.meta.def_attrs(s, s.target)
+    let b = std.meta.builder(s)
+    let field_def = std.meta.declared_use(s, "hemocube.FieldDef")?
+    let build = std.meta.declared_use(s, "hemocube.build_cube")?
+    let defs: Vec<std.meta.Expr> = []
+    for f in fields {
+        let a = f.attrs
+        let time = std.meta.attr_str(a, "time", "")?
+        let kind = if time != "" { "time" } else if std.meta.attr_bool(a, "decimal")? { "decimal" } else { kind_of(s, f)? }
+        if time != "" && clocking_of(time) is .None {
+            fail refused(f.name, "time is timestamp, timestamptz, text, unix or unix_ms, not $time")
+        }
+        defs.push(quote { $field_def {
+            field: $(f.name), kind: $kind, time: $time
+            name: $(std.meta.attr_str(a, "name", "")?)
+            column: $(std.meta.attr_str(a, "column", f.name)?)
+            title: $(std.meta.attr_str(a, "title", "")?)
+            about: $(std.meta.attr_str(a, "about", "")?)
+            synonyms: $(std.meta.attr_str(a, "synonyms", "")?)
+            values: $(std.meta.attr_str(a, "values", "")?)
+            key: $(std.meta.attr_bool(a, "key")?)
+            references: $(std.meta.attr_str(a, "references", "")?)
+            sum: $(std.meta.attr_str(a, "sum", "")?)
+            avg: $(std.meta.attr_str(a, "avg", "")?)
+            min: $(std.meta.attr_str(a, "min", "")?)
+            max: $(std.meta.attr_str(a, "max", "")?)
+            distinct: $(std.meta.attr_str(a, "distinct", "")?)
+            unit: $(std.meta.attr_str(a, "unit", "")?)
+            hidden: $(std.meta.attr_bool(a, "hidden")?)
+        } })
+    }
+    let path = std.meta.attr_str(attrs, "name", info.path)?
+    let table = std.meta.attr_str(attrs, "table", "")?
+    let tenant = std.meta.attr_str(attrs, "tenant", "")?
+    let shared = std.meta.attr_bool(attrs, "shared")?
+    let title = std.meta.attr_str(attrs, "title", "")?
+    let about = std.meta.attr_str(attrs, "about", "")?
+    let synonyms = std.meta.attr_str(attrs, "synonyms", "")?
+    let body: std.meta.Expr = quote { $build($path, $table, $tenant, $shared, $title, $about, $synonyms, [..$defs]) }
+    std.meta.emit(b, [std.meta.ImplFn { name: "cube", overflow: .Default, body }])
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+priv fn kind_of(s: std.meta.Schema, f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let ty = option_of(s, f.ty) ?? f.ty
+    match std.meta.ty_node(s, ty) {
+        .Bool => "bool"
+        .Str => "text"
+        .Scalar { kind } => match kind {
+            .F32 => "float"
+            .F64 => "float"
+            _ => "int"
+        }
+        .Named { def, .. } => {
+            if std.meta.def_info(s, def).path == "std.time.Timestamp" { return "time" }
+            fail refused(f.name, "a cube field is text, a number, a bool or std.time.Timestamp")
+        }
+        _ => fail refused(f.name, "a cube field is text, a number, a bool or std.time.Timestamp")
+    }
+}
+
+priv fn option_of(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Ty> {
+    let .Named { def, args } = std.meta.ty_node(s, ty) else { return .None }
+    let info = std.meta.def_info(s, def)
+    if info.path != "std.Option" && info.generic_path != "std.Option" { return .None }
+    if args.len() == 1 { .Some(args[0]) } else if info.type_args.len() == 1 { .Some(info.type_args[0]) } else { .None }
+}
+
+/// Called by derived code. Turns what the derive read into a cube with a `count` measure.
+pub fn build_cube(path: str, table: str, tenant: str, shared: bool, title: str, about: str, synonyms: str, fields: Vec<FieldDef>) -> CubeDef {
+    let segments = path.split(".")
+    let name = segments[segments.len() - 1].clone()
+    let c = CubeDef {
+        table: if table.is_empty() { snake(name) } else { table.clone() }
+        tenant: tenant.clone()
+        shared
+        title: if title.is_empty() { words(name) } else { title.clone() }
+        about: about.clone()
+        synonyms: list_of(synonyms)
+        name
+    }
+    c.measures.push(Measure { name: "count", agg: Agg.Count, title: "Number of ${std.text.ascii_lower_str(words(c.name))}" })
+    for f in fields { add_field(mut c, f) }
+    c
+}
+
+priv fn add_field(mut c: CubeDef, f: FieldDef) {
+    let kind = match f.kind {
+        "int" => Kind.Int
+        "float" => Kind.Float
+        "decimal" => Kind.Decimal
+        "bool" => Kind.Bool
+        "time" => Kind.Time
+        _ => Kind.Text
+    }
+    let clocking = clocking_of(f.time) ?? Clocking.Timestamp
+    let title = if f.title.is_empty() { words(camel(f.field)) } else { f.title.clone() }
+    if !f.references.is_empty() { c.links.push(Link { cube: f.references.clone(), column: f.column.clone() }) }
+    if !f.hidden {
+        c.dimensions.push(Dimension {
+            name: if f.name.is_empty() { camel(f.field) } else { f.name.clone() }
+            sql: f.column.clone()
+            kind
+            title: title.clone()
+            about: f.about.clone()
+            synonyms: list_of(f.synonyms)
+            values: list_of(f.values)
+            clocking
+            key: f.key
+        })
+    }
+    let low = std.text.ascii_lower_str(title)
+    let make = [
+        (f.sum.clone(), Agg.Sum, kind, "Total $low")
+        (f.avg.clone(), Agg.Avg, Kind.Float, "Average $low")
+        (f.min.clone(), Agg.Min, kind, "Lowest $low")
+        (f.max.clone(), Agg.Max, kind, "Highest $low")
+        (f.distinct.clone(), Agg.CountDistinct, Kind.Int, "Distinct $low")
+    ]
+    for (name, agg, out, label) in make {
+        if name.is_empty() { continue }
+        c.measures.push(Measure {
+            name: name.clone()
+            agg
+            sql: f.column.clone()
+            kind: out
+            title: label.clone()
+            synonyms: list_of(f.synonyms)
+            unit: if agg == Agg.CountDistinct { "" } else { f.unit.clone() }
+            clocking
+        })
+    }
+}
+
+pub fn clocking_of(s: str) -> Option<Clocking> {
+    match s {
+        "timestamp" => .Some(Clocking.Timestamp)
+        "timestamptz" => .Some(Clocking.TimestampTz)
+        "text" => .Some(Clocking.Text)
+        "unix" => .Some(Clocking.Unix)
+        "unix_ms" => .Some(Clocking.UnixMs)
+        _ => .None
+    }
+}
+
+priv fn list_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in s.split(",") {
+        let t = part.trim()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+priv fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+/// `created_at` to `createdAt`.
+priv fn camel(s: str) -> str {
+    let out = ""
+    let up = false
+    for c in s.chars() {
+        if c == 95 { up = !out.is_empty(); continue }
+        out.push_scalar(if up && c >= 97 && c <= 122 { c - 32 } else { c })
+        up = false
+    }
+    out
+}
+
+/// `EmployeeTeams` to `employee_teams`.
+priv fn snake(s: str) -> str { std.text.ascii_lower_str(spaced(s)).replace(" ", "_") }
+
+/// `EmployeeTeams` to `Employee teams`.
+pub fn words(s: str) -> str {
+    let low = std.text.ascii_lower_str(spaced(s))
+    if low.is_empty() { return low }
+    let first = std.text.ascii_upper_str(low[0..1].clone())
+    first.push(low[1..low.len()])
+    first
+}
+
+priv fn spaced(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let prev_low = i > 0 && !is_upper(s.byte(i - 1))
+        let next_low = i + 1 < s.len() && !is_upper(s.byte(i + 1))
+        if i > 0 && is_upper(b) && (prev_low || next_low) { out.push(" ") }
+        if b < 128 { out.push_byte(b) }
+    }
+    out
+}

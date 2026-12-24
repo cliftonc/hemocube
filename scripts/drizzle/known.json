@@ -1,0 +1,11 @@
+[
+{"question": 18, "tenant": 1, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"Departments.name": "HR", "PREvents.uniquePRs": 0.0}, {"Departments.name": "Marketing", "PREvents.uniquePRs": 0.0}, {"Departments.name": "Sales", "PREvents.uniquePRs": 0.0}], "only_hemocube": []},
+{"question": 19, "tenant": 1, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"EmployeeTeams.count": 0.0, "EmployeeTeams.leadCount": 0.0, "EmployeeTeams.uniqueEmployees": 0.0, "Teams.name": "Security"}], "only_hemocube": []},
+{"question": 22, "tenant": 1, "why": "hemocube keeps rows that have no parent, under null; drizzle-cube drops them", "only_drizzle": [], "only_hemocube": [{"Departments.name": null, "Teams.count": 2.0}]},
+{"question": 11, "tenant": 2, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"Departments.name": "Operations", "Productivity.date": null, "Productivity.totalPullRequests": null}], "only_hemocube": []},
+{"question": 13, "tenant": 2, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"Departments.name": "Operations", "Productivity.avgCodePerWorkday": null, "Productivity.productivityScore": 0.0}], "only_hemocube": []},
+{"question": 18, "tenant": 2, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"Departments.name": "Operations", "PREvents.uniquePRs": 0.0}], "only_hemocube": []},
+{"question": 21, "tenant": 2, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"EmployeeTeams.uniqueEmployees": 0.0, "Employees.country": null}], "only_hemocube": []},
+{"question": 22, "tenant": 2, "why": "drizzle-cube lists groups that have nothing in them; hemocube leaves them out", "only_drizzle": [{"Departments.name": "Operations", "Teams.count": 0.0}], "only_hemocube": []},
+{"question": 23, "tenant": 2, "why": "a sum over no rows is null in hemocube and 0 in drizzle-cube", "only_drizzle": [{"Departments.name": "Operations", "Employees.count": 6.0, "Productivity.totalLinesOfCode": 0.0}], "only_hemocube": [{"Departments.name": "Operations", "Employees.count": 6.0, "Productivity.totalLinesOfCode": null}]}
+]

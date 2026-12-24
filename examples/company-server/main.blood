@@ -1,0 +1,29 @@
+namespace company.server
+
+/// Serves the example over stdio.
+///
+/// COMPANY_DB: a SQLite file or Postgres URL filled by scripts/load-example.sh. COMPANY_TENANT: the
+/// organisation, 1 or 2. COMPANY_NOW: fixes the date, so answers about "last month" can be checked.
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let m = hemocube.Model.new(company.cubes()) catch { hemocube.BadModel { faults } => {
+            for f in faults { std.sys.Stdio.eprintln(f) }
+            return 1
+        } }
+        let today: Option<std.time.Timestamp> = match std.sys.Env.var("COMPANY_NOW") {
+            .None => .None
+            .Some(raw) => {
+                let t = std.time.parse_rfc3339(raw) catch { _ => {
+                    std.sys.Stdio.eprintln("COMPANY_NOW is not an RFC 3339 time")
+                    return 1
+                } }
+                .Some(t)
+            }
+        }
+        hemocube.host.serve(m, hemocube.host.Settings {
+            url: std.sys.Env.var("COMPANY_DB") ?? "build/company.sqlite"
+            tenant: std.sys.Env.var("COMPANY_TENANT") ?? ""
+            today
+        })?
+    }
+}

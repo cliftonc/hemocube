@@ -1,0 +1,55 @@
+<!-- How it works | How hemocube works | How a question becomes a checked query, one total at a time, with the SQL hemocube writes. -->
+<section class="flow">
+<p class="label">How it works</p><h1>From a question to a number</h1>
+<p class="lead">Your agent turns the question into a cube query. hemocube turns the query into SQL, and has no language model or API key of its own.</p>
+<h2>The path of a question</h2>
+<ol class="route">
+<li><code>discover</code><strong>Find names</strong>The agent sends your words and gets back the cubes, measures and dimensions that fit.</li>
+<li><code>query</code><strong>Ask</strong>It writes a cube query: names, filters and dates, as JSON.</li>
+<li><code>check</code><strong>Refuse or plan</strong>Every name, value and join is checked against your model first.</li>
+<li><code>SQL</code><strong>Run and explain</strong>The database runs one read-only query. The reply says what was counted and over which dates.</li>
+</ol>
+<p>There are two more tools. <code>describe</code> gives every field of one cube, and <code>validate</code> checks a query without running it.</p>
+</section>
+<section class="flow">
+<h2>Give your agent the tools</h2>
+<p>There are two ways to do it, and the agent writes the cube queries in both.</p>
+<dl class="pairs">
+<div><dt>Over MCP</dt><dd><code>hemocube.host.serve</code> runs a server on standard input and output. Add it to Claude Code or another MCP client, which picks up the tools and the instructions for using them.</dd></div>
+<div><dt>Directly</dt><dd>If your agent loop is written in Blood, pass <code>hemocube.mcp.tools_json()</code> to your model’s API as its tools, in the shape that API expects, and add <code>hemocube.mcp.GUIDE</code> to its instructions. When it calls one, hand the name and arguments to <code>call_tool</code>:</dd></div>
+</dl>
+{{text "In your agent loop" blood}}
+let scope = hemocube.Scope.Tenant { id: sql.int(1) }
+let reply = hemocube.mcp.call_tool(model, scope, name, arguments)
+{{/text}}
+<p>The tenant comes from your code, next to the model. It isn’t among the arguments the agent fills in. When you call the tools directly you also open the database yourself, so wrap it in Blood’s <code>sql.ReadOnly</code>, as the server does.</p>
+</section>
+<section class="flow">
+<h2>Each total is added up alone</h2>
+<p>Suppose you want salaries and lines of code for each department. Salaries have one row per person. Lines of code have one row per person per day. Join the two tables and every salary is repeated once a day, so the total comes out about a thousand times too big.</p>
+<p>hemocube adds up each table in its own subquery, then lines the results up by department:</p>
+{{code site/samples/two-totals.sql "SQL for two totals, on Postgres"}}
+{{code site/samples/two-totals.json "The answer"}}
+<p>Inside each subquery it only joins towards a single row: from a person to their department, never from a department to its people. A join in that direction can’t repeat anything. Ratios such as “lines per working day” are divided last, from the finished totals.</p>
+</section>
+<section class="flow">
+<h2>Some questions are refused</h2>
+<p>A person can be on several teams, so splitting the salary bill by team would pay some people twice. Ask for it and you get this:</p>
+{{code site/samples/refused.json "A refused query"}}
+<p>Agents cope well with a refusal like that. When we asked Claude for the total salary of the Frontend team, its first query was refused. It listed the team’s 15 members, asked for the salaries of those people and got the right total. You can step through that in the <a href="demo/">demo</a>.</p>
+</section>
+<section class="flow">
+<h2>Spelling mistakes come back corrected</h2>
+{{code site/samples/misspelt.json "Checking a query with a misspelt name"}}
+<p>A correction is offered only when one name is clearly meant and the corrected query would run. Otherwise the agent gets suggestions, and the choice is left to it.</p>
+</section>
+<section class="flow">
+<h2>Tenants are kept apart</h2>
+<p>Every cube has to name the column that says who owns each row, or be marked as shared. A cube with neither is an error when the program starts.</p>
+<p>Your program says which tenant it serves. The agent can’t: no tool takes a tenant, and a query that includes one is refused. In the SQL above the condition appears four times, on both counted tables and inside both joins. A link to another tenant’s row comes back empty.</p>
+</section>
+<section class="flow">
+<h2>Values stay out of the SQL</h2>
+<p>Names in the SQL come from your model. Values from the agent are sent separately, so a filter for <code>' OR 1=1 --</code> looks for a person with that name and finds nobody.</p>
+<p>The server’s database connection refuses writes. On Postgres a query is also stopped after 15 seconds. An answer has 100 rows unless the agent asks for more, up to 1,000, and says so when there were others.</p>
+</section>

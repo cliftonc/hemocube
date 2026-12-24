@@ -1,0 +1,130 @@
+//! Random data and random questions, answered by the database and by the plain reference.
+namespace hemocube.tests
+
+/// Nine decimal places is far finer than any rounding difference between databases.
+priv fn agrees(got: sql.Val, want: Cell) -> bool {
+    match want {
+        .Nil => got is .Null
+        .Yes { is } => got is .Bool(b) && b == is
+        .Num { n } => match got { .Int(x) => x == n, .Real(x) => x == n.to_f64(), _ => false }
+        .Frac { over, under } => got is .Real(x) && close(x, over.to_f64() / under.to_f64())
+        .Str { s } => got is .Text(x) && x == s
+    }
+}
+
+priv fn close(a: f64, b: f64) -> bool { let d = a - b; d < 0.000000001 && d > -0.000000001 }
+
+priv fn same(got: Vec<sql.Val>, want: Vec<Cell>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !agrees(got[i], want[i]) { return false } }
+    true
+}
+
+/// Numbers and dates in the order asked for, with missing ones last. `.None` when the column is text.
+priv fn rank(c: Cell, down: bool) -> Option<f64> {
+    let n = match c { .Num { n } => n.to_f64(), .Frac { over, under } => over.to_f64() / under.to_f64(), .Nil => return .Some(1000000000000.0), _ => return .None }
+    .Some(if down { 0.0 - n } else { n })
+}
+
+/// Why the answer is wrong, or empty when it is right.
+priv fn judge(q: hemocube.Query, a: hemocube.Answer, want: Vec<Vec<Cell>>) -> str {
+    let limit = q.limit ?? hemocube.DEFAULT_ROWS
+    let size = std.num.min(limit, want.len())
+    if a.rows.len() != size { return "${a.rows.len()} rows, not $size" }
+    if a.more != (want.len() > limit) { return "moreRows is ${a.more}" }
+    // Each row returned must be one expected, and no expected row may be used twice.
+    let left = want.clone()
+    let picked: Vec<Vec<Cell>> = []
+    for r in a.rows {
+        let .Some(i) = left.find_index { x => same(r, x) } else { return "row $r is not expected" }
+        picked.push(left[i].clone())
+        let _ = left.remove(i) catch { std.NotFound => return "bad index" }
+    }
+    if q.order.is_empty() { return "" }
+    let .Some(m) = q.measures.find_index { x => x == q.order[0].member } else { return "" }
+    let at = q.dimensions.len() + q.time.len() + m
+    let ranks: Vec<f64> = []
+    for r in want { match rank(r[at], q.order[0].down) { .Some(x) => ranks.push(x), .None => return "" } }
+    ranks.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    for i in 0..picked.len() {
+        if rank(picked[i][at], q.order[0].down) is .Some(x) { if !close(x, ranks[i]) { return "row $i is out of order" } }
+    }
+    ""
+}
+
+/// One trial: some data, one question, both answers.
+priv fn agree(m: hemocube.Model, mut t: std.Tape) -> bool needs { sql.Db, std.sys.Clock } {
+    let w = world(mut t)
+    let q = question(mut t)
+    t.show("world", w)
+    t.show("question", q.to_json())
+    let want = expected(w, q)
+    try { fill(w)? } catch { e => { t.show("could not load", e); return false } }
+    let why = try {
+        let a = m.ask(q, hemocube.Scope.Tenant { id: sql.int(ME) })?
+        match want {
+            .Refuse => "it was answered, and should have been refused"
+            .Rows { rows } => judge(q, a, rows)
+        }
+    } catch {
+        hemocube.Refused { problems } => if want is .Refuse { "" } else { "it was refused: $problems" }
+        hemocube.Failed { why } => "the database failed: $why"
+    }
+    if !why.is_empty() { t.show("expected", want); t.show("wrong because", why) }
+    why.is_empty()
+}
+
+priv fn today() -> std.time.Timestamp { std.time.Timestamp { ns: (TODAY * DAY_MS + 45000000) * 1000000 } }
+
+test "random questions match a plain calculation on SQLite" (seed: u64) {
+    let m = model()?
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create()?
+        provide { hemocube.Today(today()) } {
+            verify.property(name: "sqlite", seed: seed, trials: 250, shrink_replays: 2000) { mut t => agree(m, mut t) }
+        }
+    }
+}
+
+/// Needs HEMOCUBE_TEST_PG, the URL of an empty database. scripts/verify.sh gives it one; to do
+/// without, pass --skip-tag postgres.
+@tag("postgres")
+test "random questions match a plain calculation on Postgres" {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.var("HEMOCUBE_TEST_PG") else { std.test.fail_msg("set HEMOCUBE_TEST_PG, or pass --skip-tag postgres"); return }
+        let m = model()?
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            create()?
+            provide { hemocube.Today(today()) } {
+                verify.property(name: "postgres", seed: 1, trials: 600, shrink_replays: 1000) { mut t => agree(m, mut t) }
+            }
+        }
+    }
+}
+
+/// Guards the generator: if it stopped producing refusals, joins or several cubes, the test above would prove little.
+test "random questions cover the hard cases" {
+    let refused: u64 = 0
+    let empty: u64 = 0
+    let many_cubes: u64 = 0
+    let split: u64 = 0
+    let limited: u64 = 0
+    for seed in 0..400 {
+        let t = std.tape.fresh(seed)
+        let w = world(mut t)
+        let q = question(mut t)
+        match expected(w, q) {
+            .Refuse => refused += 1
+            .Rows { rows } => {
+                if rows.is_empty() { empty += 1 }
+                if rows.len() > 1 { split += 1 }
+                if rows.len() > (q.limit ?? 1000) { limited += 1 }
+                if q.measures.any({ x => cube_of(x) != cube_of(q.measures[0]) }) { many_cubes += 1 }
+            }
+        }
+    }
+    let found = "of 400: $refused refused, $split with several rows, $many_cubes over several cubes, $limited cut short, $empty empty"
+    std.test.assert_eq(found, refused > 40 && refused < 200 && split > 100 && many_cubes > 60 && limited > 10 && empty > 10, true)
+}

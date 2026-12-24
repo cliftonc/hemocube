@@ -1,0 +1,125 @@
+//! Random questions about the world, including ones that must be refused.
+namespace hemocube.tests
+
+const MEASURES: Vec<str> = [
+    "Orders.count", "Orders.total", "Orders.average", "Orders.lowest", "Orders.highest", "Orders.buyers", "Orders.paidTotal", "Orders.averagePerOrder"
+    "Visits.count", "Visits.seconds", "Buyers.count", "Buyers.activeCount", "Places.count"
+]
+const DIMENSIONS: Vec<str> = ["Places.name", "Buyers.name", "Buyers.active", "Orders.status", "Buyers.id", "Orders.amount"]
+
+/// Date phrases with their first and last day, counted from today and worked out by hand from a calendar.
+pub fn phrases() -> Vec<(Vec<str>, i64, i64)> {
+    [
+        (["today"], 0, 0)
+        (["yesterday"], -1, -1)
+        (["this week"], -3, 3)
+        (["last week"], -10, -4)
+        (["next week"], 4, 10)
+        (["last 7 days"], -6, 0)
+        (["this month"], -23, 7)
+        (["last month"], -53, -24)
+        (["last 2 months"], -53, 0)
+        (["this quarter"], -84, 7)
+        (["last quarter"], -176, -85)
+        (["this year"], -357, 7)
+        (["2026-12-24"], 0, 0)
+        (["2026-12-01", "2026-12-23"], -23, -1)
+    ]
+}
+
+priv fn number_test(mut t: std.Tape, member: str) -> hemocube.Filter {
+    let n = t.int_span(-2, 12)
+    let one: Vec<str> = ["$n"]
+    match t.pick(6) {
+        0 => hemocube.Filter.Test { member: member.clone(), op: .Gt, values: one }
+        1 => hemocube.Filter.Test { member: member.clone(), op: .Lte, values: one }
+        2 => hemocube.Filter.Test { member: member.clone(), op: .Equals, values: [one[0].clone(), "3"] }
+        3 => hemocube.Filter.Test { member: member.clone(), op: .NotEquals, values: one }
+        4 => hemocube.Filter.Test { member: member.clone(), op: .Between, values: ["0", "$n"] }
+        _ => hemocube.Filter.Test { member: member.clone(), op: .NotSet, values: [] }
+    }
+}
+
+priv fn text_test(mut t: std.Tape, member: str) -> hemocube.Filter {
+    let values = ["paid", "a%b", "a_b", "it's", "A", "%", "Paid"]
+    let v = values[t.pick(values.len())].clone()
+    let ops = [hemocube.Op.Equals, hemocube.Op.NotEquals, hemocube.Op.Contains, hemocube.Op.NotContains, hemocube.Op.StartsWith, hemocube.Op.EndsWith]
+    let i = t.pick(8)
+    if i == 6 { return hemocube.Filter.Test { member: member.clone(), op: .Set, values: [] } }
+    if i == 7 { return hemocube.Filter.Test { member: member.clone(), op: .NotSet, values: [] } }
+    let list: Vec<str> = [v]
+    if t.bool() { list.push("paid") }
+    hemocube.Filter.Test { member: member.clone(), op: ops[i], values: list }
+}
+
+priv fn time_test(mut t: std.Tape, member: str) -> hemocube.Filter {
+    let all = phrases()
+    let (values, _, _) = all[t.pick(all.len())].clone()
+    let ops = [hemocube.Op.InDateRange, hemocube.Op.NotInDateRange, hemocube.Op.BeforeDate, hemocube.Op.AfterDate]
+    let op = ops[if values.len() == 2 { t.pick(2) } else { t.pick(4) }]
+    hemocube.Filter.Test { member: member.clone(), op, values }
+}
+
+priv fn row_test(mut t: std.Tape, depth: u64) -> hemocube.Filter {
+    let n = t.pick(if depth > 0 { 9 } else { 7 })
+    match n {
+        0 => text_test(mut t, "Orders.status")
+        1 => text_test(mut t, "Buyers.name")
+        2 => text_test(mut t, "Places.name")
+        3 => number_test(mut t, "Orders.amount")
+        4 => hemocube.Filter.Test { member: "Buyers.active", op: .Equals, values: [if t.bool() { "true" } else { "false" }] }
+        5 => time_test(mut t, "Orders.at")
+        6 => time_test(mut t, "Visits.at")
+        _ => {
+            let filters: Vec<hemocube.Filter> = [row_test(mut t, depth - 1), row_test(mut t, depth - 1)]
+            if n == 7 { hemocube.Filter.All { filters } } else { hemocube.Filter.Any { filters } }
+        }
+    }
+}
+
+priv fn some_of(mut t: std.Tape, from: Vec<str>, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..t.pick(most + 1) {
+        let x = from[t.pick(from.len())].clone()
+        if !out.contains(x) { out.push(x) }
+    }
+    out
+}
+
+pub fn question(mut t: std.Tape) -> hemocube.Query {
+    let q = hemocube.Query { measures: some_of(mut t, MEASURES, 3), dimensions: some_of(mut t, DIMENSIONS, 2) }
+    // Three in four are split by something, since one total hides most mistakes.
+    if q.dimensions.is_empty() && t.bool() { q.dimensions.push(DIMENSIONS[t.pick(3)].clone()) }
+    if t.pick(5) < 2 {
+        let grains = [hemocube.Grain.Day, hemocube.Grain.Week, hemocube.Grain.Month, hemocube.Grain.Quarter, hemocube.Grain.Year]
+        let all = phrases()
+        let grain: Option<hemocube.Grain> = .Some(grains[t.pick(5)])
+        let range: Vec<str> = []
+        if t.bool() { range = all[t.pick(all.len())].0.clone() }
+        q.time.push(hemocube.TimeDim { dimension: if t.bool() { "Orders.at" } else { "Visits.at" }, grain, range })
+    }
+    if q.measures.is_empty() && q.dimensions.is_empty() && q.time.is_empty() { q.measures.push("Orders.count") }
+    for _ in 0..[0u64, 0, 0, 1, 2][t.pick(5)] { q.filters.push(row_test(mut t, 2)) }
+    // One in four stays as it fell, to keep testing refusals. The rest lose what their cubes cannot see.
+    if t.pick(4) > 0 { answerable(mut q) }
+    if t.pick(6) == 0 && !q.measures.is_empty() { q.filters.push(number_test(mut t, q.measures[0].clone())) }
+    if t.pick(3) == 0 && !q.measures.is_empty() { q.order.push(hemocube.Sort { member: q.measures[q.measures.len() - 1].clone(), down: t.bool() }) }
+    if t.pick(4) == 0 { q.limit = .Some(t.pick(4)) }
+    q
+}
+
+priv fn answerable(mut q: hemocube.Query) {
+    let bases = [cube_of(m) for m in q.measures]
+    q.dimensions = [d.clone() for d in q.dimensions if seen_by_all(bases, d)]
+    q.time = [t.clone() for t in q.time if seen_by_all(bases, t.dimension)]
+    let kept: Vec<hemocube.Filter> = []
+    for f in q.filters {
+        let members: Vec<str> = []
+        row_members(f, mut members)
+        if !members.any({ m => !seen_by_all(bases, m) }) { kept.push(f.clone()) }
+    }
+    q.filters = kept
+    if q.measures.is_empty() && q.dimensions.is_empty() && q.time.is_empty() { q.measures.push("Orders.count") }
+}
+
+priv fn seen_by_all(bases: Vec<str>, member: str) -> bool { !bases.any { b => !sees(b, cube_of(member)) } }

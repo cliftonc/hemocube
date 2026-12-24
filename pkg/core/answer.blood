@@ -1,0 +1,126 @@
+//! Runs a plan, read-only, and writes the answer.
+namespace hemocube
+
+pub struct Answer {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<sql.Val>>,
+    pub notes: Vec<str>,
+    pub sql: str,
+    /// More rows matched than were returned.
+    pub more: bool,
+}
+
+/// The database would not run the query.
+@derive(std.Eq, std.Show)
+pub struct Failed { pub why: str }
+
+pub fn now() -> std.time.Timestamp needs { std.sys.Clock } { std.sys.Clock.wall() }
+
+/// Answers `q` with the rows `scope` may read.
+pub fn Model.ask(m: Model, q: Query, scope: Scope) -> Answer needs { sql.Db, std.sys.Clock } fails { Refused, Failed } {
+    let at = now()
+    let d = sql.Db.dialect()
+    let p = m.plan(q, scope, d, at)?
+    let (text, params) = p.query.build(d) catch { _ => fail Failed { why: "the query could not be written for this database" } }
+    let out = try {
+        provide { sql.ReadOnly } { sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, text, params, 0)? }
+    } catch { e => fail Failed { why: why_failed(e) } }
+    let .Rows { rows } = out else { fail Failed { why: "the database returned no rows" } }
+
+    let kept: Vec<Vec<sql.Val>> = []
+    let total = rows.items.len()
+    for i in 0..std.num.min(total, p.limit) {
+        let vals = rows.items[i].vals
+        kept.push([settle(vals[j].clone(), p.columns[j].kind) for j in 0..p.columns.len()])
+    }
+    let notes = p.notes.clone()
+    let more = total > p.limit
+    if more { notes.push("Only the first ${p.limit} rows are here; more match. Raise limit, use offset, or group more coarsely") }
+    if kept.is_empty() && exact_text(m, q.filters) { notes.push("Nothing matched. equals is exact, including upper and lower case; contains is not") }
+    Answer { columns: p.columns.clone(), rows: kept, notes, sql: text, more }
+}
+
+priv fn why_failed(e: sql.Error) -> str {
+    match e {
+        .Timeout => "the query took too long and was stopped; ask for a shorter period or fewer groups"
+        .Busy => "the database is busy; try again"
+        .Connection => "the database could not be reached"
+        .Syntax { .. } => "the database refused the query; the model may name a table or column that does not exist"
+        _ => "the database refused the query"
+    }
+}
+
+priv fn exact_text(m: Model, filters: Vec<Filter>) -> bool {
+    filters.any { f => match f {
+        .Test { member, op, .. } => op == Op.Equals && m.dimension_of(member) is .Some(d) && d.kind == Kind.Text
+        .All { filters: inner } => exact_text(m, inner)
+        .Any { filters: inner } => exact_text(m, inner)
+    } }
+}
+
+/// Rows as objects keyed by member, then what the columns mean and what was done.
+pub fn Answer.write(a: Answer, mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("rows")
+    w.begin_array()
+    for r in a.rows {
+        w.begin_object()
+        for i in 0..a.columns.len() {
+            w.key(a.columns[i].member)
+            write_val(r[i], mut w)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("rowCount", a.rows.len())
+    w.field_bool("moreRows", a.more)
+    w.key("columns")
+    w.begin_array()
+    for c in a.columns {
+        w.begin_object()
+        w.field_str("member", c.member)
+        w.field_str("title", c.title)
+        w.field_str("type", kind_name(c.kind))
+        if !c.about.is_empty() { w.field_str("meaning", c.about) }
+        if !c.unit.is_empty() { w.field_str("unit", c.unit) }
+        if c.grain is .Some(g) { w.field_str("granularity", "${g.name()}, given by its first day") }
+        w.end_object()
+    }
+    w.end_array()
+    if !a.notes.is_empty() { w.field("notes", a.notes) }
+    w.field_str("sql", a.sql)
+    w.end_object()
+}
+
+priv fn write_val(v: sql.Val, mut w: std.json.Writer) {
+    match v {
+        .Null => w.null()
+        .Bool(b) => w.bool(b)
+        .Int(n) => w.i64(n)
+        .Real(f) => if f - f == 0.0 { w.f64(f) } else { w.null() }
+        .Text(s) => w.str(s)
+        _ => w.str("(binary)")
+    }
+}
+
+pub fn kind_name(k: Kind) -> str {
+    match k { .Text => "text", .Int => "number", .Float => "number", .Decimal => "decimal", .Bool => "boolean", .Time => "time" }
+}
+
+pub fn write_problems(problems: Vec<Problem>, better: Option<Query>, mut w: std.json.Writer) {
+    w.key("problems")
+    w.begin_array()
+    for p in problems {
+        w.begin_object()
+        w.field_str("code", p.code)
+        if !p.member.is_empty() { w.field_str("member", p.member) }
+        w.field_str("message", p.message)
+        if !p.suggestions.is_empty() { w.field("suggestions", p.suggestions) }
+        w.end_object()
+    }
+    w.end_array()
+    if better is .Some(q) {
+        w.key("correctedQuery")
+        q.write(mut w)
+    }
+}

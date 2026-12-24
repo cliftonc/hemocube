@@ -1,0 +1,196 @@
+//! What random questions cannot reach: names, dates, model mistakes and exact SQL.
+namespace hemocube.tests
+
+/// 2024-02-29 13:00 UTC, a leap day and a Thursday.
+priv fn leap() -> std.time.Timestamp { std.time.Timestamp { ns: 1709211600000000000 } }
+
+priv fn said(values: Vec<str>) -> str {
+    match hemocube.span_of(values, leap()) { .Some(s) => s.say(), .None => "none" }
+}
+
+test "date phrases cover whole periods, on a leap day" {
+    let cases: Vec<(str, str)> = [
+        ("today", "2024-02-29")
+        ("Yesterday", "2024-02-28")
+        ("tomorrow", "2024-03-01")
+        ("this week", "2024-02-26 to 2024-03-03")
+        ("last week", "2024-02-19 to 2024-02-25")
+        ("this month", "2024-02-01 to 2024-02-29")
+        ("next month", "2024-03-01 to 2024-03-31")
+        ("last quarter", "2023-10-01 to 2023-12-31")
+        ("last year", "2023-01-01 to 2023-12-31")
+        ("last 7 days", "2024-02-23 to 2024-02-29")
+        ("last 1 days", "2024-02-29")
+        ("2023-02-28", "2023-02-28")
+        ("2023-02-29", "none")
+        ("last 0 days", "none")
+        ("last -3 days", "none")
+        ("last 99999999999999999999 days", "none")
+        ("a while ago", "none")
+        ("", "none")
+    ]
+    for (phrase, want) in cases { std.test.assert_eq(phrase, said([phrase.clone()]), want) }
+    std.test.assert_eq("a pair", said(["2024-01-31", "2024-02-01"]), "2024-01-31 to 2024-02-01")
+    std.test.assert_eq("backwards", said(["2024-02-01", "2024-01-31"]), "none")
+    std.test.assert_eq("three", said(["today", "today", "today"]), "none")
+}
+
+priv fn faults(move cubes: Vec<hemocube.CubeDef>) -> str {
+    try { let _ = hemocube.Model.new(cubes)?; "accepted" } catch { hemocube.BadModel { faults } => std.text.join(faults, "; ") }
+}
+
+priv fn cube(name: str) -> hemocube.CubeDef {
+    hemocube.CubeDef { name: name.clone(), table: "t", tenant: "org", dimensions: [hemocube.Dimension { name: "id", sql: "id", kind: .Int, key: true }], measures: [hemocube.Measure { name: "count", agg: .Count }] }
+}
+
+priv fn linked(name: str, to: Vec<str>) -> hemocube.CubeDef {
+    let c = cube(name)
+    for x in to { c.links.push(hemocube.Link { cube: x.clone(), column: "ref" }) }
+    c
+}
+
+test "a model with a mistake is refused, and the reason names it" {
+    let open = cube("A")
+    open.tenant = ""
+    std.test.assert_eq("no tenant", faults([open]).contains("name its tenant column"), true)
+    std.test.assert_eq("same name", faults([cube("A"), cube("A")]).contains("two cubes are named A"), true)
+    std.test.assert_eq("nowhere", faults([linked("A", ["B"])]).contains("not in the model"), true)
+    let keyless = cube("B")
+    keyless.dimensions[0].key = false
+    std.test.assert_eq("no key", faults([linked("A", ["B"]), keyless]).contains("must land on its key"), true)
+    let two = faults([linked("A", ["B", "C"]), linked("B", ["D"]), linked("C", ["D"]), cube("D")])
+    std.test.assert_eq(two, two.contains("A reaches D through") && two.contains("prefer"), true)
+    let settled = linked("A", ["B", "C"]).preferring("D", "C")
+    std.test.assert_eq("settled", faults([settled, linked("B", ["D"]), linked("C", ["D"]), cube("D")]), "accepted")
+    let table = cube("A")
+    table.table = "t; DROP TABLE t"
+    std.test.assert_eq("table", faults([table]).contains("is not a table name"), true)
+    let bare = cube("A").with_measure(hemocube.Measure { name: "x", agg: .Sum, sql: "amount * 2" })
+    std.test.assert_eq("braces", faults([bare]).contains("in braces"), true)
+    let nested = cube("A").with_measure(hemocube.Measure { name: "r", agg: .Ratio, over: "count", under: "gone" })
+    std.test.assert_eq("ratio", faults([nested]).contains("not a measure of A"), true)
+}
+
+priv fn parsed(text: str) -> str {
+    let v = std.json.Value.parse(text) catch { e => return "not json: $e" }
+    try { hemocube.Query.from_json(v)?.to_json() } catch { hemocube.Refused { problems } => "refused: ${problems[0].message}" }
+}
+
+test "a query survives being read and written, and anything unknown is refused" {
+    let whole = r#"{"measures":["Orders.count"],"dimensions":["Places.name"],"timeDimensions":[{"dimension":"Orders.at","granularity":"month","dateRange":["2024-01-01","2024-02-01"]}],"filters":[{"or":[{"member":"Orders.status","operator":"equals","values":["paid"]},{"member":"Orders.amount","operator":"gt","values":["3"]}]}],"order":{"Orders.count":"desc"},"limit":5}"#
+    std.test.assert_eq("again", parsed(parsed(whole)), parsed(whole))
+    std.test.assert_eq("kept", parsed(whole).contains("dateRange") && parsed(whole).contains("\"or\"") && parsed(whole).contains("desc"), true)
+    for bad in [
+        r#"{"measure":["Orders.count"]}"#
+        r#"{"measures":"Orders.count","filters":3}"#
+        r#"{"measures":["Orders.count"],"limit":-1}"#
+        r#"{"measures":["Orders.count"],"limit":1.5}"#
+        r#"{"measures":["Orders.count"],"filters":[{"member":"Orders.status","operator":"like","values":["x"]}]}"#
+        r#"{"measures":["Orders.count"],"order":{"Orders.count":"down"}}"#
+        r#"[]"#
+    ] { std.test.assert_eq(bad, parsed(bad).starts_with("refused: "), true) }
+    let deep = "{\"member\":\"Orders.status\",\"operator\":\"set\"}"
+    for _ in 0..40 { deep = "{\"and\":[$deep]}" }
+    std.test.assert_eq("too deep", parsed("{\"measures\":[\"Orders.count\"],\"filters\":[$deep]}").starts_with("refused: "), true)
+}
+
+priv fn problem(q: hemocube.Query) -> hemocube.Problem fails { hemocube.BadModel } {
+    let all = model()?.problems(q, leap())
+    if all.is_empty() { hemocube.Problem { code: "none", message: "" } } else { all[0].clone() }
+}
+
+test "a misspelling is corrected only when one name is clearly meant" {
+    let p = problem(hemocube.Query { measures: ["Orders.totl"] })?
+    std.test.assert_eq("code", p.code, "measure_not_found")
+    std.test.assert_eq("fix", p.fix, "Orders.total")
+    let q = hemocube.Query { measures: ["Orders.totl"], order: [hemocube.Sort { member: "Orders.totl", down: true }] }
+    let .Some(better) = hemocube.corrected(q, [p]) else { std.test.fail_msg("no correction"); return }
+    std.test.assert_eq("everywhere", better.measures[0] == "Orders.total" && better.order[0].member == "Orders.total", true)
+    std.test.assert_eq("nonsense", problem(hemocube.Query { measures: ["Orders.zzzzqq"] })?.fix, "")
+    std.test.assert_eq("cube", problem(hemocube.Query { measures: ["Invoices.count"] })?.code, "cube_not_found")
+}
+
+test "a split that would repeat rows is refused with somewhere to go" {
+    let p = problem(hemocube.Query { measures: ["Buyers.count"], dimensions: ["Orders.status"] })?
+    std.test.assert_eq("code", p.code, "would_double_count")
+    std.test.assert_eq("${p.suggestions}", p.suggestions.contains("Orders.buyers"), true)
+}
+
+priv fn sql_for(d: sql.Dialect, q: hemocube.Query) -> str fails { hemocube.BadModel, hemocube.Refused, sql.Error } {
+    let p = model()?.plan(q, hemocube.Scope.Tenant { id: sql.int(ME) }, d, leap())?
+    let (text, values) = p.query.build(d)?
+    assert values.len() == 6
+    text
+}
+
+test "values never enter the SQL text" {
+    let q = hemocube.Query { measures: ["Orders.count"], filters: [hemocube.Filter.Test { member: "Orders.status", op: .Equals, values: ["x'; DROP TABLE t_orders; --"] }] }
+    for d in [sql.Dialect.Sqlite, sql.Dialect.Postgres] {
+        let p = model()?.plan(q, hemocube.Scope.Tenant { id: sql.int(ME) }, d, leap())?
+        std.test.assert_eq("no value in text", p.query.build(d)?.0.contains("DROP"), false)
+    }
+}
+
+test "tenant data needs a tenant, shared data does not" {
+    let m = model()?
+    let code = try { let _ = m.plan(hemocube.Query { measures: ["Orders.count"] }, hemocube.Scope.SharedOnly, .Sqlite, leap())?; "ran" } catch { hemocube.Refused { problems } => problems[0].code.clone() }
+    std.test.assert_eq("orders", code, "no_tenant")
+    let shared = try { let _ = m.plan(hemocube.Query { measures: ["Places.count"] }, hemocube.Scope.SharedOnly, .Sqlite, leap())?; "ran" } catch { hemocube.Refused { .. } => "refused" }
+    std.test.assert_eq("places", shared, "ran")
+}
+
+/// Reviewed by hand. Change it only after reading the new SQL.
+test "the SQL for one question, on both databases" {
+    let q = hemocube.Query {
+        measures: ["Orders.total"], dimensions: ["Places.name"]
+        time: [hemocube.TimeDim { dimension: "Orders.at", grain: .Some(.Quarter), range: ["last year"] }]
+        filters: [hemocube.Filter.Test { member: "Orders.status", op: .Contains, values: ["a%"] }]
+    }
+    std.test.assert_eq("Sqlite", sql_for(.Sqlite, q)?, r#"SELECT t.d0 AS c0, t.d1 AS c1, t.m0 AS c2 FROM (SELECT j2."name" AS d0, (strftime('%Y-', b."at") || printf('%02d', (CAST(strftime('%m', b."at") AS INTEGER) - 1) / 3 * 3 + 1) || '-01') AS d1, SUM(b."amount") AS m0 FROM "t_orders" AS b LEFT JOIN "t_buyers" AS j1 ON j1."id" = b."buyer" AND j1."org" = ? LEFT JOIN "t_places" AS j2 ON j2."id" = j1."place" WHERE (b."org" = ?) AND ((strftime('%Y-%m-%dT%H:%M:%fZ', b."at") >= ?) AND (strftime('%Y-%m-%dT%H:%M:%fZ', b."at") < ?)) AND (b."status" LIKE ? ESCAPE '\') GROUP BY 1, 2) AS t ORDER BY c1 ASC NULLS LAST, c0 ASC NULLS LAST LIMIT ?"#)
+    std.test.assert_eq("Postgres", sql_for(.Postgres, q)?, r#"SELECT t.d0 AS c0, t.d1 AS c1, t.m0 AS c2 FROM (SELECT j2."name" AS d0, to_char(date_trunc('quarter', b."at"), 'YYYY-MM-DD') AS d1, SUM(b."amount") AS m0 FROM "t_orders" AS b LEFT JOIN "t_buyers" AS j1 ON j1."id" = b."buyer" AND j1."org" = $1 LEFT JOIN "t_places" AS j2 ON j2."id" = j1."place" WHERE (b."org" = $2) AND ((b."at" >= CAST($3 AS TIMESTAMP)) AND (b."at" < CAST($4 AS TIMESTAMP))) AND (b."status" ILIKE $5 ESCAPE '\') GROUP BY 1, 2) AS t ORDER BY c1 ASC NULLS LAST, c0 ASC NULLS LAST LIMIT $6"#)
+}
+
+test "discovery finds measures by the words people use" {
+    let m = hemocube.Model.new(company.cubes())?
+    // question, a member that must be offered, one that must not
+    let cases: Vec<(str, str, str)> = [
+        ("pay by country", "avgSalary", "count")
+        ("average pay by country", "country", "count")
+        ("wages", "totalSalary", "count")
+        ("how many PRs", "totalPullRequests", "totalDeployments")
+        ("releases per month", "totalDeployments", "totalLinesOfCode")
+        ("salries", "avgSalary", "activeCount")
+        ("deployment", "totalDeployments", "totalLinesOfCode")
+        ("countries", "country", "count")
+        ("how happy is everyone", "avgHappinessIndex", "totalSalary")
+    ]
+    for (question, want, wrong) in cases {
+        let hits = m.discover(question, 5)
+        let got: Vec<str> = []
+        for h in hits {
+            for x in h.measures { got.push(x.clone()) }
+            for x in h.dimensions { got.push(x.clone()) }
+        }
+        std.test.assert_eq("$question: $got", got.contains(want) && !got.contains(wrong), true)
+    }
+    let none = m.discover("revenue", 5)
+    std.test.assert_eq("nothing about revenue: ${[h.cube.clone() for h in none]} ${[h.score for h in none]}", none.len(), 0)
+}
+
+test "an agent can be given the tools directly, on a database it cannot change" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.exec("CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT, organisation_id INTEGER, budget REAL)", [])?
+        let _ = sql.exec("INSERT INTO departments VALUES (1, 'Sales', 1, 5), (2, 'Other', 2, 7)", [])?
+        provide { sql.ReadOnly } {
+            let tried = try sql.exec("DELETE FROM departments", [])
+            std.test.assert_eq("a write is refused", tried is .Err { .. }, true)
+
+            let listed = std.json.Value.parse(hemocube.mcp.tools_json())?
+            let _ = listed.get("tools")?
+            let m = hemocube.Model.new(company.cubes())?
+            let args = std.json.Value.parse(r#"{"measures":["Departments.count"]}"#)?
+            let .Some(reply) = hemocube.mcp.call_tool(m, hemocube.Scope.Tenant { id: sql.int(1) }, "query", args) else { return std.test.assert_eq("query exists", false, true) }
+            std.test.assert_eq("one tenant's rows: ${reply.text}", !reply.failed && reply.text.contains(r#""rows":[{"Departments.count":1}]"#), true)
+        }
+    }
+}

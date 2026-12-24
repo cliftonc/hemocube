@@ -1,0 +1,194 @@
+//! Checks a model once, so the planner can rely on it.
+namespace hemocube
+
+/// Checks `cubes` and returns them as a model, or every fault at once.
+pub fn Model.new(move cubes: Vec<CubeDef>) -> Model fails { BadModel } {
+    let faults: Vec<str> = []
+    if cubes.is_empty() { faults.push("a model needs at least one cube") }
+    for i in 0..cubes.len() {
+        for j in 0..i {
+            if cubes[i].name == cubes[j].name { faults.push("two cubes are named ${cubes[i].name}") }
+        }
+        check_cube(cubes, cubes[i], mut faults)
+    }
+    if faults.is_empty() {
+        for c in cubes { check_paths(cubes, c, mut faults) }
+    }
+    if !faults.is_empty() { fail BadModel { faults } }
+    Model { cubes }
+}
+
+priv fn check_cube(cubes: Vec<CubeDef>, c: CubeDef, mut faults: Vec<str>) {
+    if !is_name(c.name) { faults.push("cube name '${c.name}' must be letters, digits and underscores") }
+    if !is_table(c.table) { faults.push("${c.name}: table '${c.table}' is not a table name") }
+    if c.tenant.is_empty() && !c.shared {
+        faults.push("${c.name}: name its tenant column, or mark it shared if every tenant may read every row")
+    }
+    if !c.tenant.is_empty() && c.shared { faults.push("${c.name}: it has a tenant column and is also marked shared") }
+    if !c.tenant.is_empty() && !is_name(c.tenant) { faults.push("${c.name}: tenant '${c.tenant}' is not a column name") }
+    if c.dimensions.is_empty() && c.measures.is_empty() { faults.push("${c.name}: it has no dimensions and no measures") }
+
+    let names: Set<str> = Set.new()
+    for d in c.dimensions {
+        if !is_name(d.name) { faults.push("${c.name}.${d.name}: a name is letters, digits and underscores") }
+        if !names.insert(d.name.clone()) { faults.push("${c.name}.${d.name} is defined twice") }
+        check_sql(c, d.name, d.sql, mut faults)
+    }
+    for m in c.measures {
+        if !is_name(m.name) { faults.push("${c.name}.${m.name}: a name is letters, digits and underscores") }
+        if !names.insert(m.name.clone()) { faults.push("${c.name}.${m.name} is defined twice") }
+        check_measure(c, m, mut faults)
+    }
+    let linked: Set<str> = Set.new()
+    for l in c.links {
+        if l.cube == c.name { faults.push("${c.name}: a link from a cube to itself is not supported") }
+        if !linked.insert(l.cube.clone()) { faults.push("${c.name}: two links to ${l.cube} are not supported") }
+        if !is_name(l.column) || !is_name(l.to_column) { faults.push("${c.name}: the link to ${l.cube} needs plain column names") }
+        let .Some(i) = cubes.find_index { t => t.name == l.cube } else {
+            faults.push("${c.name}: it links to ${l.cube}, which is not in the model")
+            continue
+        }
+        // A link that lands on anything but the key could match many rows and double count.
+        let keyed = cubes[i].dimensions.find_index { d => d.key && d.sql == l.to_column }
+        if keyed is .None {
+            faults.push("${c.name}: the link to ${l.cube} must land on its key, and ${l.to_column} is not marked as the key")
+        }
+    }
+    if c.dimensions.filter({ d => d.key }).len() > 1 { faults.push("${c.name}: only one dimension can be the key") }
+    for p in c.prefer {
+        if !linked.contains(p.via) { faults.push("${c.name}: it prefers ${p.via} to reach ${p.cube}, but has no link to ${p.via}") }
+    }
+}
+
+priv fn check_measure(c: CubeDef, m: Measure, mut faults: Vec<str>) {
+    let at = "${c.name}.${m.name}"
+    if m.agg == Agg.Ratio {
+        for part in [m.over.clone(), m.under.clone()] {
+            match c.measure(part) {
+                .None => faults.push("$at: it divides '$part', which is not a measure of ${c.name}")
+                .Some(p) => {
+                    if p.agg == Agg.Ratio { faults.push("$at: a ratio cannot divide another ratio") }
+                    if !is_number(p.kind) { faults.push("$at: '$part' is not a number") }
+                }
+            }
+        }
+        if !m.only.is_empty() { faults.push("$at: put the condition on the measures it divides, not on the ratio") }
+        return
+    }
+    if m.sql.is_empty() {
+        if m.agg != Agg.Count { faults.push("$at: it needs a column") }
+    } else {
+        check_sql(c, m.name, m.sql, mut faults)
+    }
+    if (m.agg == Agg.Sum || m.agg == Agg.Avg) && !is_number(m.kind) { faults.push("$at: only numbers can be added up") }
+    for f in m.only { check_only(c, at, f, mut faults) }
+}
+
+priv fn check_only(c: CubeDef, at: str, f: Filter, mut faults: Vec<str>) {
+    match f {
+        .Test { member, op, values } => match c.dimension(member) {
+            .None => faults.push("$at: its condition names '$member', which is not a dimension of ${c.name}")
+            .Some(d) => {
+                if test_fault(d, op, values) is .Some(why) { faults.push("$at: $why") }
+            }
+        }
+        .All { filters } => for x in filters { check_only(c, at, x, mut faults) }
+        .Any { filters } => for x in filters { check_only(c, at, x, mut faults) }
+    }
+}
+
+priv fn check_sql(c: CubeDef, name: str, sql: str, mut faults: Vec<str>) {
+    if is_name(sql) { return }
+    let parts = sql_parts(sql) catch {
+        BadSql { why } => {
+            faults.push("${c.name}.$name: $why")
+            return
+        }
+    }
+    if parts.filter({ p => p is .Column { .. } }).is_empty() {
+        faults.push("${c.name}.$name: write each column of the expression in braces, such as {amount} * 2")
+    }
+}
+
+/// Every cube reachable from `c` must have exactly one path, or a preference that settles it.
+priv fn check_paths(cubes: Vec<CubeDef>, c: CubeDef, mut faults: Vec<str>) {
+    for target in cubes {
+        if target.name == c.name { continue }
+        let ways = first_steps(cubes, c, target.name)
+        if ways.len() < 2 { continue }
+        let .Some(i) = c.prefer.find_index { p => p.cube == target.name } else {
+            faults.push("${c.name} reaches ${target.name} through ${std.text.join(ways, " and through ")}: say which with prefer")
+            continue
+        }
+        if !ways.contains(c.prefer[i].via) {
+            faults.push("${c.name}: it prefers ${c.prefer[i].via} to reach ${target.name}, but that does not lead there")
+        }
+    }
+}
+
+/// The linked cubes of `from` that are, or lead to, `target`.
+pub fn first_steps(cubes: [CubeDef], from: CubeDef, target: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in from.links {
+        if l.cube == target || leads_to(cubes, l.cube, target, [from.name.clone()]) { out.push(l.cube.clone()) }
+    }
+    out
+}
+
+priv fn leads_to(cubes: [CubeDef], from: str, target: str, seen: Vec<str>) -> bool {
+    if seen.contains(from) { return false }
+    let trail = seen.clone()
+    trail.push(from.clone())
+    for c in cubes {
+        if c.name != from { continue }
+        for l in c.links {
+            if l.cube == target { return !trail.contains(target) }
+            if leads_to(cubes, l.cube, target, trail) { return true }
+        }
+    }
+    false
+}
+
+pub fn is_number(k: Kind) -> bool { k == Kind.Int || k == Kind.Float || k == Kind.Decimal }
+
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || (s.byte(0) >= '0' && s.byte(0) <= '9') { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    true
+}
+
+priv fn is_table(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() > 2 { return false }
+    for p in parts { if !is_name(p) { return false } }
+    true
+}
+
+pub struct BadSql { pub why: str }
+
+/// A model expression split into fixed text and `{column}` references.
+@derive(std.Eq, std.Show)
+pub enum SqlPart {
+    Fixed { text: str },
+    Column { name: str },
+}
+
+pub fn sql_parts(sql: str) -> Vec<SqlPart> fails { BadSql } {
+    if is_name(sql) { return [SqlPart.Column { name: sql.clone() }] }
+    let out: Vec<SqlPart> = []
+    let at: u64 = 0
+    while at < sql.len() {
+        let open = sql.find_from("{", at) catch { std.NotFound => sql.len() }
+        if open > at { out.push(SqlPart.Fixed { text: sql[at..open].clone() }) }
+        if open == sql.len() { break }
+        let close = sql.find_from("}", open) catch { _ => fail BadSql { why: "a { in the expression is never closed" } }
+        let name = sql[open + 1..close].clone()
+        if !is_name(name) { fail BadSql { why: "{$name} is not a column name" } }
+        out.push(SqlPart.Column { name })
+        at = close + 1
+    }
+    out
+}

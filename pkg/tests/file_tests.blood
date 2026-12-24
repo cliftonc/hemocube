@@ -1,0 +1,70 @@
+//! Reading Ossie files, including ones that are wrong.
+namespace hemocube.tests
+
+const FILE: str = """
+version: "0.3.0"
+name: shop
+datasets:
+  - name: Places
+    source: places
+    primary_key: [id]
+    fields:
+      - name: id
+        datatype: Integer
+        expression: { sql: id }
+      - name: name
+        datatype: String
+        expression: { sql: name }
+    nonportable_extensions:
+      - vendor_name: HEMOCUBE
+        data: { shared: true }
+  - name: Orders
+    source: orders
+    primary_key: [id]
+    fields:
+      - name: id
+        datatype: Integer
+        expression: { sql: id }
+      - name: place
+        datatype: Integer
+        expression: { sql: place }
+    metrics:
+      - name: total
+        expression: { sql: "SUM(amount)" }
+      - name: middle
+        expression: { sql: "MEDIAN(amount)" }
+    nonportable_extensions:
+      - vendor_name: HEMOCUBE
+        data: { tenant: org }
+"""
+
+priv fn loaded(text: str) -> str {
+    try {
+        let l = hemocube.file.load(text)?
+        let skipped = std.text.join(l.skipped, "; ")
+        let _ = hemocube.Model.new(l.cubes)?
+        "ok; $skipped"
+    } catch {
+        hemocube.file.BadFile { faults } => "bad file: ${std.text.join(faults, "; ")}"
+        hemocube.BadModel { faults } => "bad model: ${std.text.join(faults, "; ")}"
+    }
+}
+
+test "a file loads, and what it cannot compute is named" {
+    let got = loaded(FILE)
+    std.test.assert_eq(got, got.starts_with("ok; ") && got.contains("middle"), true)
+}
+
+test "a file that is wrong is refused" {
+    let cases: Vec<(str, str)> = [
+        ("", "bad file")
+        ("version: [", "bad file")
+        (FILE.replace("0.3.0", "0.1.0"), "only Ossie 0.3")
+        (FILE.replace("{ tenant: org }", "{ }"), "name its tenant column")
+        (FILE.replace("source: orders", "source: \"orders; DROP TABLE x\""), "bad")
+    ]
+    for (text, want) in cases {
+        let got = loaded(text)
+        std.test.assert_eq("$want: $got", got.contains(want) && !got.starts_with("ok"), true)
+    }
+}

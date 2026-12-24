@@ -1,0 +1,50 @@
+<!-- Describing your data | Describing your data to hemocube | Cubes as Blood structs or as an Ossie YAML file: measures, links, ratios and names agents will find. -->
+<section class="flow">
+<p class="label">Describing your data</p><h1>Cubes, measures and links</h1>
+<p class="lead">You can write a model as Blood structs or load it from a file. Both become the same thing in memory and pass the same checks.</p>
+<h2>Structs</h2>
+<p>These examples come from the company data that the demo uses. An employee:</p>
+{{code examples/company/model.blood#title:_"Employees"..^} "examples/company/model.blood"}}
+<p>Each visible field becomes a dimension, something you can split or filter by. <code>sum</code>, <code>avg</code>, <code>min</code>, <code>max</code> and <code>distinct</code> create measures and give them names. Every cube also gets a <code>count</code>.</p>
+<p>The words matter as much as the types. An agent finds <code>Employees.avgSalary</code> from “pay” because of the synonyms, and it knows that <code>UK</code> is a country worth filtering by because the values are listed.</p>
+</section>
+<section class="flow">
+<h2>Measures with conditions, and ratios</h2>
+<p>Attributes cover the common cases. For the rest, add to the cube after deriving it:</p>
+{{code examples/company/model.blood#cube<Employees>()..scale:_100 "examples/company/model.blood"}}
+<p>A ratio divides two measures after they’ve been added up. Averaging percentages is a well-known way to get a wrong one, and this avoids it.</p>
+</section>
+<section class="flow">
+<h2>Links</h2>
+<p><code>references</code> says that a column holds the key of another cube. Links always run from many rows to one, and hemocube follows them as far as they go: from a day’s work to the employee, and on to the department.</p>
+<p>Sometimes there are two ways to reach a cube. A day’s work has its own department column and also belongs to an employee who has one. Those can disagree after someone moves, so hemocube won’t guess. You choose, with <code>.preferring("Departments", "Departments")</code> for the direct link in this case.</p>
+</section>
+<section class="flow">
+<h2>A model file</h2>
+<p>The <code>hemocube</code> program serves a model from a YAML file, so you don’t have to write any Blood. The format is <a href="https://github.com/apache/ossie">Ossie</a> 0.3, which drizzle-cube can export.</p>
+{{text "Terminal" sh}}
+blood build hemocube.app.main -o build/hemocube
+env HEMOCUBE_DB=postgres://me@localhost/company HEMOCUBE_TENANT=1 \
+  build/hemocube examples/company/model.ossie.yaml
+{{/text}}
+<p>Ossie has no place for a tenant column or a preferred path, so those go in an extension:</p>
+{{text "In a dataset" yaml}}
+nonportable_extensions:
+  - vendor_name: HEMOCUBE
+    data:
+      tenant: organisation_id
+      prefer: { Departments: Employees }
+{{/text}}
+<p>Medians, percentiles and other measures hemocube can’t compute are left out, and each one is named when the program starts. In the example file that is 13 of them.</p>
+</section>
+<section class="flow">
+<h2>What the checks catch</h2>
+<ul>
+<li>A cube with no tenant column that isn’t marked shared</li>
+<li>A link to a cube that isn’t there, or to a column that isn’t its key</li>
+<li>Two paths to the same cube with no preference</li>
+<li>A sum over text, or a ratio of something that isn’t a measure</li>
+<li>A table or column the database doesn’t have</li>
+</ul>
+<p>You get every fault at once, in plain words, before any question is answered.</p>
+</section>

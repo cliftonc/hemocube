@@ -1,0 +1,88 @@
+//! The example's server as WebAssembly: the same MCP server, with the page's database under it.
+//!
+//! It reads messages from standard input and writes replies to standard output, as the native one does.
+namespace company.web
+
+/// Two functions the page provides. `ask` runs one statement and returns the length of the reply;
+/// `take` copies that reply in.
+extern service Page {
+    fn ask(request: [u8]) -> u32 = "page_ask"
+    fn take(mut into: [u8]) = "page_take"
+}
+
+/// `sql.Db` over the page's Postgres. Only reading is offered, which is all hemocube asks for.
+layer PageDb: sql.Db needs { Page } {
+    fn dialect() -> sql.Dialect { sql.Dialect.Postgres }
+
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        if kind == sql.BatchKind.Exec { fail sql.Error.Usage }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("sql", s)
+        w.key("params")
+        w.begin_array()
+        for p in params { write_param(p, mut w) }
+        w.end_array()
+        w.end_object()
+        let n = Page.ask(w.finish()).to_u64()
+        let bytes: Vec<u8> = Vec.filled(n, 0u8)
+        Page.take(mut bytes)
+        let v = std.json.Value.parse_bytes(bytes) catch { _ => fail sql.Error.Decode }
+        let .Some(items) = v.get_view("rows") else { fail sql.Error.Syntax { at: 0 } }
+        sql.BatchOut.Rows { rows: rows_of(items) }
+    }
+
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Usage }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Usage }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+    fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+}
+
+/// A type letter and the value as text, so no number passes through JavaScript's own.
+priv fn write_param(p: sql.Val, mut w: std.json.Writer) {
+    let (kind, value) = match p {
+        .Int(n) => ("i", "$n")
+        .Real(x) => ("f", "$x")
+        .Bool(b) => ("b", if b { "t" } else { "f" })
+        .Text(s) => ("t", s.clone())
+        _ => ("n", "")
+    }
+    w.begin_array()
+    w.str(kind)
+    w.str(value)
+    w.end_array()
+}
+
+/// Each value arrives as a letter and text, by the type Postgres says the column has.
+priv fn rows_of(v: std.json.Value) -> sql.Rows {
+    let out = sql.Rows { columns: [], items: [] }
+    let .List { items: rows } = v else { return out }
+    for i in 0..rows.len() {
+        let vals: Vec<sql.Val> = []
+        if rows[i] is .List { items } { for j in 0..items.len() { vals.push(val_of(items[j].as_str() ?? "n")) } }
+        out.items.push(sql.Record { vals })
+    }
+    out
+}
+
+priv fn val_of(raw: str) -> sql.Val {
+    let text = raw[1..raw.len()].clone()
+    match raw[0..1] {
+        "i" => match hemocube.int_of(text) { .Some(n) => sql.Val.Int(n), .None => sql.Val.Text(text) }
+        "f" => { let x = std.num.parse_f64(text) catch { std.Malformed => return sql.Val.Null }; sql.Val.Real(x) }
+        "b" => sql.Val.Bool(text == "t")
+        "t" => sql.Val.Text(text)
+        _ => sql.Val.Null
+    }
+}
+
+/// The data stops on this day, so "last month" always means November 2026.
+const TODAY: std.time.Timestamp = std.time.Timestamp { ns: 1798113600000000000 }
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    let m = hemocube.Model.new(company.cubes()) catch { hemocube.BadModel { .. } => return 1 }
+    provide { std.sys.Host, Page } {
+        provide { hemocube.Today(TODAY), PageDb } { hemocube.mcp.serve(m, hemocube.Scope.Tenant { id: sql.int(1) })? }
+    }
+    0
+}

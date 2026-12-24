@@ -1,0 +1,222 @@
+//! What an agent reads before it asks: which cubes fit some words, and one cube in full.
+namespace hemocube
+
+@derive(std.Eq, std.Show)
+pub struct Hit {
+    pub cube: str,
+    /// From 0 to 1.
+    pub score: f64,
+    pub measures: Vec<str>,
+    pub dimensions: Vec<str>,
+}
+
+const COMMON: str = " the and for are how many much what which who when where show give tell list get find with from that this has have had was were our all any per each does did you your can will would could should into than then them they their about between over under most least more less "
+
+/// The words of a question that might name something.
+pub fn keywords(question: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words_of(std.text.ascii_lower_str(question)) {
+        // "salaries" shares too few letters with "salary" to match on its own.
+        let word = if w.len() > 4 && w.ends_with("ies") { "${w[0..w.len() - 3]}y" } else { w.clone() }
+        if w.len() > 2 && !COMMON.contains(" $w ") && !out.contains(word) { out.push(word) }
+    }
+    out
+}
+
+/// The cubes that fit `question`, best first. The weights are drizzle-cube's.
+pub fn Model.discover(m: Model, question: str, limit: u64) -> Vec<Hit> {
+    let keys = keywords(question)
+    let out: Vec<Hit> = []
+    if keys.is_empty() {
+        for c in m.cubes() { if out.len() < limit { out.push(Hit { cube: c.name.clone(), score: 0.0, measures: [], dimensions: [] }) } }
+        return out
+    }
+    // A word the model uses is meant as written, so only a word it does not use may match by resemblance.
+    let floors = [if used(m, k) { 0.72 } else { 0.4 } for k in keys]
+    for c in m.cubes() {
+        let total = 0.0
+        for k in keys {
+            let best = 0.0
+            let name = field_score(k, c.name, c.title, "", c.synonyms)
+            if name > 0.5 { best = larger(best, name * 2.0) }
+            best = larger(best, mentioned(k, c.about))
+            for q in c.questions { best = larger(best, asked(k, q) * 1.5) }
+            for x in c.measures { best = larger(best, field_score(k, x.name, x.title, x.about, x.synonyms) * 1.5) }
+            for x in c.dimensions { best = larger(best, field_score(k, x.name, x.title, x.about, x.synonyms) * 1.2) }
+            total += best
+        }
+        let score = total / (keys.len().to_f64() * 2.0)
+        if score < 0.1 { continue }
+        out.push(Hit {
+            cube: c.name.clone()
+            score: if score > 1.0 { 1.0 } else { score }
+            measures: top([(x.name.clone(), sum_of(keys, floors, x.name, x.title, x.about, x.synonyms)) for x in c.measures])
+            dimensions: top([(x.name.clone(), sum_of(keys, floors, x.name, x.title, x.about, x.synonyms)) for x in c.dimensions])
+        })
+    }
+    out.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
+    out.truncate(limit)
+    out
+}
+
+/// Whether any member of the model is called `k`, give or take an ending.
+priv fn used(m: Model, k: str) -> bool {
+    for c in m.cubes() {
+        for x in c.measures { if field_score(k, x.name, x.title, "", x.synonyms) >= 0.75 { return true } }
+        for x in c.dimensions { if field_score(k, x.name, x.title, "", x.synonyms) >= 0.75 { return true } }
+    }
+    false
+}
+
+/// An example question counts only when it holds the word itself.
+priv fn asked(k: str, question: str) -> f64 {
+    for w in words_of(std.text.ascii_lower_str(question)) { if w == k || (k.len() > 3 && w.starts_with(k)) { return 0.8 } }
+    0.0
+}
+
+/// A description matches on its words alone. It has too many for resemblance to mean anything.
+priv fn mentioned(k: str, about: str) -> f64 {
+    let s = closeness(k, about)
+    if s >= 0.75 { s } else { 0.0 }
+}
+
+priv fn field_score(k: str, name: str, title: str, about: str, synonyms: Vec<str>) -> f64 {
+    let best = larger(closeness(k, spaced(name)), closeness(k, title))
+    best = larger(best, mentioned(k, about) * 0.8)
+    for s in synonyms { best = larger(best, closeness(k, s)) }
+    best
+}
+
+priv fn sum_of(keys: Vec<str>, floors: Vec<f64>, name: str, title: str, about: str, synonyms: Vec<str>) -> f64 {
+    let sum = 0.0
+    for i in 0..keys.len() {
+        let s = field_score(keys[i], name, title, about, synonyms)
+        if s > floors[i] { sum += s }
+    }
+    sum
+}
+
+priv fn top(move scored: Vec<(str, f64)>) -> Vec<str> {
+    scored.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    let out: Vec<str> = []
+    for (name, s) in scored { if s > 0.0 && out.len() < 5 { out.push(name.clone()) } }
+    out
+}
+
+/// The other cubes whose dimensions can split or filter `cube` without counting a row twice.
+pub fn Model.reach(m: Model, cube: str) -> Vec<str> {
+    [c.name.clone() for c in m.cubes() if c.name != cube && m.path(cube, c.name) is .Some { .. }]
+}
+
+pub fn Model.write_discovery(m: Model, question: str, limit: u64, mut w: std.json.Writer) {
+    let hits = m.discover(question, limit)
+    let asked = !keywords(question).is_empty()
+    w.begin_object()
+    if hits.is_empty() || !asked {
+        w.field_str("note", if asked { "Nothing in the model matches those words. These are all the cubes; if none fits, say the data is not available" } else { "All cubes" })
+        w.key("cubes")
+        w.begin_array()
+        for c in m.cubes() {
+            w.begin_object()
+            head(c, mut w)
+            w.end_object()
+        }
+        w.end_array()
+    } else {
+        w.key("cubes")
+        w.begin_array()
+        for h in hits {
+            let .Some(c) = m.find(h.cube) else { continue }
+            w.begin_object()
+            head(c, mut w)
+            w.field_f64("score", (h.score * 100.0).round() / 100.0)
+            w.key("measures")
+            w.begin_array()
+            for x in c.measures { if h.measures.contains(x.name) || h.measures.is_empty() { write_measure(c.name, x, mut w) } }
+            w.end_array()
+            w.key("dimensions")
+            w.begin_array()
+            for x in c.dimensions { if h.dimensions.contains(x.name) { write_dimension(c.name, x, mut w) } }
+            w.end_array()
+            w.field("alsoSplitBy", m.reach(c.name))
+            if !c.questions.is_empty() { w.field("exampleQuestions", c.questions) }
+            w.end_object()
+        }
+        w.end_array()
+        w.field_str("next", "describe a cube for every field, or query with Cube.field names. A cube can also be split by the dimensions of any cube in its alsoSplitBy")
+    }
+    w.end_object()
+}
+
+priv fn head(c: CubeDef, mut w: std.json.Writer) {
+    w.field_str("name", c.name)
+    if !c.title.is_empty() { w.field_str("title", c.title) }
+    if !c.about.is_empty() { w.field_str("description", c.about) }
+}
+
+priv fn write_measure(cube: str, x: Measure, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("member", "$cube.${x.name}")
+    w.field_str("title", titled(x.title, x.name))
+    if !x.about.is_empty() { w.field_str("description", x.about) }
+    w.field_str("computedAs", formula(x))
+    if !x.unit.is_empty() { w.field_str("unit", x.unit) }
+    if !x.synonyms.is_empty() { w.field("alsoCalled", x.synonyms) }
+    w.end_object()
+}
+
+priv fn formula(x: Measure) -> str {
+    let of = match x.agg {
+        .Count => return if x.only.is_empty() { "a count of rows" } else { "a count of rows meeting a condition" }
+        .CountDistinct => "a count of different values"
+        .Sum => "a sum"
+        .Avg => "an average"
+        .Min => "the lowest value"
+        .Max => "the highest value"
+        .Ratio => return "${x.over} divided by ${x.under}${if x.scale == 1 { "" } else { ", times ${x.scale}" }}"
+    }
+    if x.only.is_empty() { of } else { "$of over rows meeting a condition" }
+}
+
+priv fn write_dimension(cube: str, x: Dimension, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("member", "$cube.${x.name}")
+    w.field_str("title", titled(x.title, x.name))
+    w.field_str("type", kind_name(x.kind))
+    if !x.about.is_empty() { w.field_str("description", x.about) }
+    if !x.values.is_empty() { w.field("values", x.values) }
+    if !x.synonyms.is_empty() { w.field("alsoCalled", x.synonyms) }
+    w.end_object()
+}
+
+/// Everything about one cube. Tables, columns and the tenant column stay out of it.
+pub fn Model.write_cube(m: Model, name: str, mut w: std.json.Writer) fails { Refused } {
+    let .Some(c) = m.find(name) else {
+        let near_names: Vec<str> = []
+        for x in m.cubes() { if closeness(name, x.name) > 0.4 || closeness(name, x.title) > 0.5 { near_names.push(x.name.clone()) } }
+        if near_names.is_empty() { for x in m.cubes() { near_names.push(x.name.clone()) } }
+        fail Refused { problems: [Problem { code: "cube_not_found", member: name.clone(), message: "there is no cube named '$name'", suggestions: near_names }] }
+    }
+    w.begin_object()
+    head(c, mut w)
+    if !c.synonyms.is_empty() { w.field("alsoCalled", c.synonyms) }
+    w.key("measures")
+    w.begin_array()
+    for x in c.measures { write_measure(c.name, x, mut w) }
+    w.end_array()
+    w.key("dimensions")
+    w.begin_array()
+    for x in c.dimensions { write_dimension(c.name, x, mut w) }
+    w.end_array()
+    w.field("alsoSplitBy", m.reach(c.name))
+    w.field_str("splitting", "This cube's measures can be split and filtered by its own dimensions and those of the cubes in alsoSplitBy. Any other cube would count rows more than once")
+    w.key("filters")
+    w.begin_object()
+    w.field_str("any", "equals, notEquals (several values allowed), set, notSet")
+    w.field_str("text", "contains, notContains, startsWith, endsWith; these ignore case and equals does not")
+    w.field_str("number", "gt, gte, lt, lte, between, notBetween")
+    w.field_str("time", "inDateRange, notInDateRange, beforeDate, afterDate; YYYY-MM-DD dates, or $RELATIVE_DATES")
+    w.end_object()
+    if !c.questions.is_empty() { w.field("exampleQuestions", c.questions) }
+    w.end_object()
+}

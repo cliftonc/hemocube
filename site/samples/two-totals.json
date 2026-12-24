@@ -1,0 +1,27 @@
+{
+  "rows": [
+    {
+      "Departments.name": "Engineering",
+      "Employees.totalSalary": 5909000.0,
+      "Productivity.totalLinesOfCode": 7623968
+    },
+    {
+      "Departments.name": "Sales",
+      "Employees.totalSalary": 2068000.0,
+      "Productivity.totalLinesOfCode": 0
+    },
+    {
+      "Departments.name": "Marketing",
+      "Employees.totalSalary": 1598000.0,
+      "Productivity.totalLinesOfCode": 0
+    },
+    {
+      "Departments.name": "HR",
+      "Employees.totalSalary": 1053000.0,
+      "Productivity.totalLinesOfCode": 0
+    }
+  ],
+  "notes": [
+    "Employees and Productivity were totalled separately and matched on the shared dimensions, so nothing is counted twice"
+  ]
+}
