@@ -4,7 +4,7 @@ Lets AI agents answer questions about your database without writing SQL. It's a 
 
 You describe your tables once: what can be added up, what it can be split by, and which column says who owns each row. You give your agent four tools, over MCP or directly from a Blood program, and it uses them to write cube queries: JSON that asks for those things by name. hemocube writes the SQL, runs it read-only for the tenant your program chose, and refuses anything that would count a row twice.
 
-**Early software.** Blood 0.0.22 is pre-alpha and says its TLS and cryptography aren't ready for production. hemocube is newer still, and isn't in Blood's package registry.
+**Early software.** Blood 0.0.22 is pre-alpha and says its TLS and cryptography aren't ready for production. hemocube is newer still.
 
 **[Read the docs](https://hemocube.infinitesoftwarefactory.com/)** or **[try the demo](https://hemocube.infinitesoftwarefactory.com/demo/)**, which runs hemocube and Postgres in your browser.
 
@@ -34,6 +34,34 @@ If you'd rather not write Blood, `hemocube.app.main` serves a model from an Ossi
 blood build hemocube.app.main -o build/hemocube
 env HEMOCUBE_DB=postgres://me@localhost/company HEMOCUBE_TENANT=1 build/hemocube examples/company/model.ossie.yaml
 ```
+
+## Add it to your project
+
+Blood fetches packages straight from GitHub. Put this in your `package.blood`, then run `blood pkg lock`:
+
+```
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+    deps: [
+        Dep { name: "hemocube", source: .Git { url: "https://github.com/cliftonc/hemocube.git", tag: "v0.1.0", path: "pkg/core" }, caps: [.Clock] }
+        Dep { name: "hemocube.host", source: .Git { url: "https://github.com/cliftonc/hemocube.git", tag: "v0.1.0", path: "pkg/host" }, caps: [.Clock, .Fs, .Net, .Random, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["hemocube.host", "sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["hemocube.host", "hemocube.mcp"], caps: [.Clock, .Stdio] }
+        Grant { via: ["hemocube.host", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemocube.host", "sql"], caps: [.Clock] }
+        Grant { via: ["hemocube.host", "sql.pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemocube.host", "sql.sqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["hemocube.host", "pg", "tls"], caps: [.Fs] }
+        Grant { via: ["hemocube.host", "pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+```
+
+The `grants` are Blood asking you to approve what each dependency may touch. `hemocube.host` needs the network for Postgres and files for SQLite. If you open the database yourself and call the tools directly, use `hemocube` (in `pkg/core`) and `hemocube.mcp` (in `pkg/mcp`) without the host, and the list is shorter.
 
 ## Build the docs
 

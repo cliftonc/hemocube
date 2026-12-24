@@ -1,5 +1,7 @@
+/// A semantic layer for AI agents: named measures and dimensions, checked cube queries, and the SQL for them.
 Package {
     name: "hemocube"
+    version: "0.1.0"
     caps: [.Clock]
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

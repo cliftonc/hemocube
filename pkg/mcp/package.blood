@@ -1,5 +1,7 @@
+/// The four hemocube tools for an AI agent, over MCP or called directly.
 Package {
     name: "hemocube.mcp"
+    version: "0.1.0"
     caps: [.Clock, .Stdio]
     deps: [
         Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }

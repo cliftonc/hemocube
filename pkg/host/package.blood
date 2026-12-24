@@ -1,5 +1,7 @@
+/// Serves a hemocube model from SQLite or Postgres over MCP.
 Package {
     name: "hemocube.host"
+    version: "0.1.0"
     caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     deps: [
         Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }

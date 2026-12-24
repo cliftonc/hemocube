@@ -1,5 +1,7 @@
+/// Loads a hemocube model from an Ossie YAML file.
 Package {
     name: "hemocube.file"
+    version: "0.1.0"
     caps: [.Clock]
     deps: [
         Dep { name: "hemocube", source: .Workspace, caps: [.Clock] }

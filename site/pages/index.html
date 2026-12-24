@@ -28,12 +28,12 @@
 </section>
 <section class="flow">
 <h2>Describe two tables</h2>
-<p>hemocube is written in <a href="https://github.com/anomalyco/blood">Blood</a> 0.0.22. It isn’t in Blood’s package registry yet, so start from the repository:</p>
+<p>hemocube is written in <a href="https://github.com/anomalyco/blood">Blood</a> 0.0.22. To try it, start from the repository:</p>
 {{text "Terminal" sh}}
 git clone https://github.com/cliftonc/hemocube
 cd hemocube
 {{/text}}
-<p>Everything below is in <code>examples/start</code>.</p>
+<p>Everything below is in <code>examples/start</code>. To use hemocube in a project of your own, copy the <a href="https://github.com/cliftonc/hemocube#add-it-to-your-project">package settings from the README</a>.</p>
 <p>A cube is a struct that mirrors a table:</p>
 {{code examples/start/main.blood "examples/start/main.blood"}}
 <p>Reading down <code>Orders</code>: <code>total</code> can be added up as <code>revenue</code> or averaged as <code>averageOrder</code>, <code>customer_id</code> leads to a customer, and <code>shop_id</code> says which shop owns each row. Because the server was started for shop 1, shop 2’s orders can’t appear in any answer.</p>
