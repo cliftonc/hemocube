@@ -63,3 +63,8 @@ claude mcp add shop -- "$PWD/build/start"
 {{code examples/start/reply.json "What comes back, shortened"}}
 <p>The full reply also explains each column and includes the SQL. Shop 2 has a 999 order in December, which is nowhere in these totals.</p>
 </section>
+<section class="flow">
+<h2>Where it comes from</h2>
+<p>hemocube grew out of <a href="https://github.com/cliftonc/drizzle-cube">drizzle-cube</a>, a semantic layer for TypeScript and Drizzle ORM by the same author. The query format, filter rules and way of finding measures come from there, and the SQL planner is new. If you work in TypeScript, or want dashboards and charts included, use drizzle-cube.</p>
+<p>If hemocube is useful to you, or you have an idea to build on it, <a href="https://github.com/cliftonc/hemocube/issues/new">open an issue</a>. It’s early, so what people ask for will shape what comes next.</p>
+</section>
